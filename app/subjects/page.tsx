@@ -163,6 +163,8 @@ export default function SubjectsPage() {
       name: subject.name,
       maxHoursPerDay: subject.maxHoursPerDay,
       roomId: subject.roomId,
+      spaceDays: subject.spaceDays,
+      keepWhole: subject.keepWhole,
     });
     setIsModalOpen(true);
   };
@@ -343,6 +345,8 @@ export default function SubjectsPage() {
                       {[
                         subject.maxHoursPerDay && `maks ${subject.maxHoursPerDay} JP/hari`,
                         rooms.find((r) => r.id === subject.roomId)?.name,
+                        subject.spaceDays && "jeda hari",
+                        subject.keepWhole && "tidak terpotong",
                       ]
                         .filter(Boolean)
                         .join(", ") || "-"}
@@ -423,6 +427,27 @@ export default function SubjectsPage() {
             ]}
             helperText={rooms.length === 0 ? "Buat ruangannya dulu lewat tombol Ruangan." : undefined}
           />
+
+          <div>
+            <label className="flex min-h-11 items-center gap-2 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-teal-600"
+                checked={!!formData.spaceDays}
+                onChange={(e) => setFormData({ ...formData, spaceDays: e.target.checked || undefined })}
+              />
+              Beri jeda minimal satu hari antar sesi
+            </label>
+            <label className="flex min-h-11 items-center gap-2 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-teal-600"
+                checked={!!formData.keepWhole}
+                onChange={(e) => setFormData({ ...formData, keepWhole: e.target.checked || undefined })}
+              />
+              Sesi tidak boleh terpotong istirahat
+            </label>
+          </div>
 
           <div className="flex justify-end space-x-3 pt-4">
             <Button

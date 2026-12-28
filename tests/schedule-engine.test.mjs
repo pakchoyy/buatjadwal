@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkSlot, diagnose, solve, splitHours, verifySchedule } from "../lib/schedule-engine.ts";
+import {
+  checkSlot, diagnose, remainingHours, remainingPattern, scoreSchedule, sessionOf, solve, splitHours, verifySchedule,
+} from "../lib/schedule-engine.ts";
 
 const DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday"];
 
@@ -22,6 +24,7 @@ function smp() {
     subjects: plan.map(([id]) => ({ id, name: id })),
     teachers: [...new Set(allocations.map((a) => a.teacherId))].map((id) => ({ id, name: id })),
     rooms: [],
+    relations: [],
     timeSlots: DAYS.flatMap((day) =>
       // Jam ke-5 istirahat
       [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ id: `${day}${n}`, day, slotNumber: n, isBreak: n === 5 }))
@@ -96,7 +99,7 @@ test("mustahil penuh: tetap memberi hasil dan alasan, tanpa bentrok", async () =
   const data = smp();
   data.allocations.find((a) => a.id === "matc0").hoursPerWeek = 9; // K0 jadi 42 JP
   assert.match(diagnose(data).join(), /K0 butuh 42 JP/);
-  const { placements, unplaced } = await solve(data, "spread", [], 1500);
+  const { placements, unplaced } = await solve(data, "spread", [], { budgetMs: 1500 });
   assert.equal(unplaced.reduce((n, u) => n + u.hours, 0) + placements.length, 346);
   assert.ok(placements.length >= 342);
   assert.deepEqual(verifySchedule(data, placements).conflicts, []);
@@ -124,4 +127,99 @@ test("splitHours", () => {
   assert.deepEqual(splitHours(5, 3), [3, 2]);
   assert.deepEqual(splitHours(4, 3), [2, 2]);
   assert.deepEqual(splitHours(5, 2), [2, 2, 1]);
+});
+
+/** Gabungkan alokasi mapel di kelas `ids` menjadi satu. */
+function join(data, subjectId, ids) {
+  const [first, ...rest] = ids;
+  data.allocations = data.allocations.filter(
+    (a) => a.subjectId !== subjectId || !rest.includes(a.classId)
+  );
+  data.allocations.find((a) => a.subjectId === subjectId && a.classId === first).jointClassIds = rest;
+}
+const slotsOf = (placements, subjectId, classId) =>
+  placements.filter((p) => p.subjectId === subjectId && p.classId === classId).map((p) => p.timeSlotId).sort();
+
+test("kelas gabungan selalu di jam yang sama dan bukan bentrok", async () => {
+  const data = smp();
+  join(data, "pjok", ["c0", "c1", "c2"]);
+  const { placements, unplaced } = await solve(data, "block");
+  assert.deepEqual(unplaced, []);
+  assert.equal(placements.length, 342);
+  assert.deepEqual(verifySchedule(data, placements), { conflicts: [], warnings: [] });
+  assert.deepEqual(slotsOf(placements, "pjok", "c0"), slotsOf(placements, "pjok", "c2"));
+  assert.equal(sessionOf(data, placements, placements.find((p) => p.subjectId === "pjok" && p.classId === "c1")).length, 3);
+  assert.equal(remainingHours(data.allocations, []).reduce((n, r) => n + r.hours, 0), 342 - 6);
+});
+
+test("pola sesi diikuti, termasuk saat sebagian terkunci", async () => {
+  const data = smp();
+  data.allocations.filter((a) => a.subjectId === "ind").forEach((a) => (a.sessionPattern = [2, 2, 2]));
+  data.allocations.filter((a) => a.subjectId === "mat").forEach((a) => (a.sessionPattern = [3, 2]));
+  const fixed = ["monday1", "monday2"].map((timeSlotId) => ({
+    classId: "c0", teacherId: "ind0", subjectId: "ind", timeSlotId,
+  }));
+  const { placements, unplaced } = await solve(data, "spread", fixed);
+  assert.deepEqual(unplaced, []);
+  assert.deepEqual(verifySchedule(data, placements), { conflicts: [], warnings: [] });
+});
+
+test("empat relasi kartu dipatuhi", async () => {
+  const data = smp();
+  data.relations = [
+    { id: "1", type: "notSameDay", subjectIds: ["pai", "pkn"], classIds: [] },
+    { id: "2", type: "notAdjacent", subjectIds: ["mat", "ipa"], classIds: [] },
+    { id: "3", type: "notAtEdge", subjectIds: ["pjok"], classIds: [], edge: "last" },
+    { id: "4", type: "sameTime", subjectIds: ["ing"], classIds: ["c0", "c3", "c6"] },
+  ];
+  assert.deepEqual(diagnose(data), []);
+  const { placements, unplaced } = await solve(data, "block");
+  assert.deepEqual(unplaced, []);
+  assert.deepEqual(verifySchedule(data, placements), { conflicts: [], warnings: [] });
+  assert.deepEqual(slotsOf(placements, "ing", "c0"), slotsOf(placements, "ing", "c6"));
+});
+
+test("batas nonstop, jam kosong, dan jam yang dihindari guru", async () => {
+  const data = smp();
+  const mat = data.teachers.find((t) => t.id === "mat0");
+  mat.maxConsecutive = 3;
+  mat.maxGapsPerDay = 3;
+  mat.avoidSlotIds = data.timeSlots.filter((s) => s.day === "monday").map((s) => s.id);
+  const { placements, unplaced } = await solve(data, "compact");
+  assert.deepEqual(unplaced, []);
+  const report = verifySchedule(data, placements);
+  assert.deepEqual(report.conflicts, []);
+  assert.deepEqual(report.warnings, []);
+});
+
+test("mapel berjeda hari dan tidak terpotong istirahat", async () => {
+  const data = smp();
+  Object.assign(data.subjects.find((s) => s.id === "ips"), { spaceDays: true, keepWhole: true });
+  const { placements, unplaced } = await solve(data, "compact");
+  assert.deepEqual(unplaced, []);
+  let close = 0;
+  for (const c of data.classes) {
+    const days = [...new Set(slotsOf(placements, "ips", c.id).map((id) => DAYS.indexOf(id.slice(0, -1))))].sort();
+    if (days.length > 1 && days[1] - days[0] === 1) close++;
+    const slots = slotsOf(placements, "ips", c.id);
+    assert.ok(!DAYS.some((d) => slots.includes(`${d}4`) && slots.includes(`${d}6`)));
+  }
+  assert.ok(close <= 2, `${close} kelas tanpa jeda`);
+});
+
+test("skor kualitas turun bila ada masalah", async () => {
+  const data = smp();
+  const { placements } = await solve(data, "block");
+  const good = scoreSchedule(data, placements, verifySchedule(data, placements)).score;
+  const half = placements.slice(0, 300);
+  const bad = scoreSchedule(data, half, verifySchedule(data, half)).score;
+  assert.ok(good >= 90, `skor ${good}`);
+  assert.ok(bad < good);
+  assert.equal(scoreSchedule(data, [], { conflicts: [], warnings: [] }).score, 0);
+});
+
+test("remainingPattern", () => {
+  assert.deepEqual(remainingPattern([3, 2], [2]), [3]);
+  assert.deepEqual(remainingPattern([2, 2], [1]), [2, 1]);
+  assert.deepEqual(remainingPattern([2, 2], [3]), []);
 });

@@ -7,6 +7,7 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Lock, LockOpen, PackageOpen, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import QualityPanel from "@/components/generate/QualityPanel";
 import Button from "@/components/ui/Button";
 import Select from "@/components/ui/Select";
 import { autoSave } from "@/lib/auto-save";
@@ -16,7 +17,11 @@ import {
   Lesson,
   SlotCheck,
   checkSlot,
+  classesOf,
+  jointClasses,
   remainingHours,
+  scoreSchedule,
+  sessionOf,
   verifySchedule,
 } from "@/lib/schedule-engine";
 import {
@@ -31,6 +36,7 @@ import { generateId, getBreakLabel, getVisibleSlotNumbers } from "@/lib/utils";
 /** Kartu yang sedang dipegang: dari papan (punya entry) atau dari sisa jam. */
 interface Held extends Lesson {
   entryId?: string;
+  classIds: string[]; // lebih dari satu untuk kelas gabungan
 }
 
 const COLORS = [
@@ -61,6 +67,7 @@ interface CellProps {
   label: string;
   color: string;
   selected: boolean;
+  dimmed: boolean;
   target?: SlotCheck["level"];
   wide: boolean;
   onPress: (classId: string, slotId: string, entry?: ScheduleEntry) => void;
@@ -69,7 +76,7 @@ interface CellProps {
 }
 
 const Cell = memo(function Cell({
-  classId, slot, entry, title, subtitle, label, color, selected, target, wide, onPress, onHold, onDropAt,
+  classId, slot, entry, title, subtitle, label, color, selected, dimmed, target, wide, onPress, onHold, onDropAt,
 }: CellProps) {
   return (
     <button
@@ -91,7 +98,7 @@ const Cell = memo(function Cell({
       onClick={() => onPress(classId, slot.id, entry)}
       className={`relative flex h-12 w-full flex-col items-center justify-center overflow-hidden rounded-md px-1 text-xs leading-tight focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
         wide ? "min-w-[6rem]" : "min-w-[3.25rem]"
-      } ${entry ? color : "bg-gray-50 hover:bg-gray-100"} ${
+      } ${dimmed ? "opacity-20" : ""} ${entry ? color : "bg-gray-50 hover:bg-gray-100"} ${
         selected ? "outline outline-[3px] -outline-offset-2 outline-blue-700" : target ? TARGET_STYLE[target] : ""
       }`}
     >
@@ -115,6 +122,7 @@ export default function BoardPage() {
   const [held, setHeld] = useState<Held | null>(null);
   const [notice, setNotice] = useState("");
   const [view, setView] = useState("all"); // "all" atau id kelas
+  const [focusTeacherId, setFocusTeacherId] = useState("");
   const [isFilling, setIsFilling] = useState(false);
 
   useEffect(() => {
@@ -200,12 +208,19 @@ export default function BoardPage() {
     () => (data ? verifySchedule(data, entries) : { conflicts: [], warnings: [] }),
     [data, entries]
   );
+  const quality = useMemo(
+    () => data && scoreSchedule(data, entries, report),
+    [data, entries, report]
+  );
   const leftovers = useMemo(
     () => (data ? remainingHours(data.allocations, entries) : []),
     [data, entries]
   );
 
-  /** Hasil bila kartu `card` ditaruh di slot; kartu yang ada di sana ikut bertukar. */
+  /**
+   * Hasil bila kartu `card` ditaruh di slot. Kelas gabungan bergerak bersama, dan
+   * kartu yang ada di sana bertukar ke tempat asal.
+   */
   const preview = useCallback(
     (card: Held, slotId: string): { check: SlotCheck; next: ScheduleEntry[] } => {
       const fail = (reason: string) => ({
@@ -216,37 +231,57 @@ export default function BoardPage() {
       if (!data || !slot) return fail("Slot tidak ditemukan");
 
       const source = entries.find((e) => e.id === card.entryId);
-      const occupant = byCell.get(`${slotId}|${card.classId}`);
-      if (occupant?.locked) return fail("Kartu di jam ini terkunci");
+      const moving = source ? sessionOf(data, entries, source) : [];
+      const occupants = Array.from(
+        new Set(
+          card.classIds
+            .map((id) => byCell.get(`${slotId}|${id}`))
+            .filter((e): e is ScheduleEntry => !!e && !moving.includes(e))
+            .flatMap((e) => sessionOf(data, entries, e))
+        )
+      );
+      if (occupants.some((e) => e.locked)) return fail("Kartu di jam ini terkunci");
 
-      const rest = entries.filter((e) => e !== source && e !== occupant);
       const now = Date.now();
-      const moved: ScheduleEntry = source
-        ? { ...source, timeSlotId: slotId, updatedAt: now }
-        : {
-            id: generateId(),
-            schoolId,
-            timeSlotId: slotId,
-            classId: card.classId,
-            teacherId: card.teacherId,
-            subjectId: card.subjectId,
-            createdAt: now,
-            updatedAt: now,
-          };
-      const check = checkSlot(data, rest, card, slot);
-      if (check.level === "conflict") return { check, next: entries };
+      const next = entries.filter((e) => !moving.includes(e) && !occupants.includes(e));
+      const reasons = new Set<string>();
+      /** Taruh satu kartu; mengembalikan alasan bila bentrok. */
+      const put = (entry: ScheduleEntry, target: TimeSlot): string | undefined => {
+        const check = checkSlot(data, next, entry as Lesson, target);
+        if (check.level === "conflict") return check.reasons[0];
+        check.reasons.forEach((r) => reasons.add(r));
+        next.push(entry);
+      };
 
-      const next = [...rest, moved];
-      const sourceSlot = source && lookup.slot.get(source.timeSlotId);
-      // Kartu lama bertukar tempat; bila kartu datang dari sisa jam, ia kembali ke sisa.
-      if (occupant && sourceSlot && occupant.teacherId && occupant.subjectId) {
-        const back = checkSlot(data, next, occupant as Lesson, sourceSlot);
-        if (back.level === "conflict") return fail(`Tidak bisa ditukar: ${back.reasons[0]}`);
-        next.push({ ...occupant, timeSlotId: sourceSlot.id, updatedAt: now });
-        const reasons = [...check.reasons, ...back.reasons];
-        return { check: { level: reasons.length ? "warning" : "ok", reasons }, next };
+      for (const classId of card.classIds) {
+        const own = moving.find((e) => e.classId === classId);
+        const problem = put(
+          own
+            ? { ...own, timeSlotId: slotId, updatedAt: now }
+            : {
+                id: generateId(),
+                schoolId,
+                timeSlotId: slotId,
+                classId,
+                teacherId: card.teacherId,
+                subjectId: card.subjectId,
+                createdAt: now,
+                updatedAt: now,
+              },
+          slot
+        );
+        if (problem) return fail(problem);
       }
-      return { check, next };
+      // Kartu lama bertukar tempat; bila kartu datang dari sisa jam, ia kembali ke sisa.
+      const sourceSlot = source && lookup.slot.get(source.timeSlotId);
+      if (sourceSlot) {
+        for (const e of occupants) {
+          const problem = put({ ...e, timeSlotId: sourceSlot.id, updatedAt: now }, sourceSlot);
+          if (problem) return fail(`Tidak bisa ditukar: ${problem}`);
+        }
+      }
+      const list = Array.from(reasons);
+      return { check: { level: list.length ? "warning" : "ok", reasons: list }, next };
     },
     [byCell, data, entries, lookup, schoolId]
   );
@@ -261,23 +296,27 @@ export default function BoardPage() {
     return result;
   }, [data, held, preview]);
 
-  const hold = useCallback((entry: ScheduleEntry) => {
-    if (!entry.teacherId || !entry.subjectId) return;
-    setNotice("");
-    setHeld({
-      entryId: entry.id,
-      classId: entry.classId,
-      teacherId: entry.teacherId,
-      subjectId: entry.subjectId,
-    });
-  }, []);
+  const hold = useCallback(
+    (entry: ScheduleEntry) => {
+      if (!data || !entry.teacherId || !entry.subjectId) return;
+      setNotice("");
+      setHeld({
+        entryId: entry.id,
+        classId: entry.classId,
+        teacherId: entry.teacherId,
+        subjectId: entry.subjectId,
+        classIds: jointClasses(data, entry as Lesson),
+      });
+    },
+    [data]
+  );
 
   const dropAt = useCallback(
     (classId: string, slotId: string) => {
       if (!held) return;
       const source = entries.find((e) => e.id === held.entryId);
       if (source?.locked) return setNotice("Kartu terkunci. Buka kuncinya dulu untuk memindahkan.");
-      if (classId !== held.classId) {
+      if (!held.classIds.includes(classId)) {
         return setNotice(`Kartu ini milik kelas ${lookup.className.get(held.classId)}, tidak bisa pindah kelas.`);
       }
       if (source?.timeSlotId === slotId) return;
@@ -293,7 +332,7 @@ export default function BoardPage() {
       if (isFilling) return;
       if (held?.entryId && held.entryId === entry?.id) return setHeld(null);
       // Kartu di kelas lain: ganti pegangan, bukan memindahkan.
-      if (entry && (!held || held.classId !== classId)) return hold(entry);
+      if (entry && (!held || !held.classIds.includes(classId))) return hold(entry);
       if (held) dropAt(classId, slotId);
     },
     [dropAt, held, hold, isFilling]
@@ -326,7 +365,9 @@ export default function BoardPage() {
     a.name.localeCompare(b.name, "id", { numeric: true })
   );
   const heldEntry = held && entries.find((e) => e.id === held.entryId);
-  const visibleLeftovers = leftovers.filter((l) => view === "all" || l.allocation.classId === view);
+  const heldGroup = heldEntry ? sessionOf(data, entries, heldEntry) : [];
+  const classNames = (ids: string[]) => ids.map((id) => lookup.className.get(id)).join(" + ");
+  const visibleLeftovers = leftovers.filter((l) => view === "all" || classesOf(l.allocation).includes(view));
   const leftoverHours = leftovers.reduce((n, l) => n + l.hours, 0);
   const issues = [...report.conflicts, ...report.warnings];
 
@@ -335,7 +376,8 @@ export default function BoardPage() {
     setHeld(null);
     try {
       const next = await fillRemaining(schoolId, data, entries);
-      const added = next.length - entries.length;
+      const added =
+        leftoverHours - remainingHours(data.allocations, next).reduce((n, l) => n + l.hours, 0);
       if (added > 0) commit(next, `${added} JP terpasang.`);
       else {
         setNotice(
@@ -375,8 +417,9 @@ export default function BoardPage() {
             : `${place}: kosong`
         }
         color={subject?.color || COLORS[9]}
-        selected={!!entry && held?.entryId === entry.id}
-        target={held?.classId === classId ? targets.get(slot.id) : undefined}
+        selected={!!entry && heldGroup.includes(entry)}
+        dimmed={!held && !!focusTeacherId && entry?.teacherId !== focusTeacherId}
+        target={held?.classIds.includes(classId) ? targets.get(slot.id) : undefined}
         wide={wide}
         onPress={press}
         onHold={hold}
@@ -402,6 +445,20 @@ export default function BoardPage() {
             ]}
           />
         </div>
+        <div className="w-full sm:w-52">
+          <Select
+            label="Sorot Guru"
+            value={focusTeacherId}
+            onChange={(e) => {
+              setFocusTeacherId(e.target.value);
+              setHeld(null);
+            }}
+            options={[
+              { value: "", label: "Tidak ada" },
+              ...data.teachers.map((t) => ({ value: t.id, label: `${t.code} - ${t.name}` })),
+            ]}
+          />
+        </div>
         <Button variant="secondary" onClick={undo} disabled={past.length === 0 || isFilling} aria-label="Urungkan">
           <Undo2 size={18} />
         </Button>
@@ -413,6 +470,8 @@ export default function BoardPage() {
           Pasang Sisa ({leftoverHours} JP)
         </Button>
       </div>
+
+      {quality && entries.length > 0 && <QualityPanel quality={quality} />}
 
       {issues.length === 0 ? (
         <p className="text-sm text-emerald-800">Tidak ada bentrok.</p>
@@ -525,6 +584,7 @@ export default function BoardPage() {
                 classId: allocation.classId,
                 teacherId: allocation.teacherId,
                 subjectId: allocation.subjectId,
+                classIds: classesOf(allocation),
               };
               const active =
                 !!held &&
@@ -551,7 +611,7 @@ export default function BoardPage() {
                   }`}
                 >
                   <span className="block font-bold">
-                    {lookup.className.get(allocation.classId)} {subject?.name || "?"}
+                    {classNames(card.classIds)} {subject?.name || "?"}
                   </span>
                   {teacher?.name || "?"}, sisa {hours} JP
                 </button>
@@ -570,7 +630,7 @@ export default function BoardPage() {
           <div className="flex flex-wrap items-center gap-2">
             <p className="min-w-0 flex-1 basis-52 text-sm text-gray-700">
               <strong className="text-gray-900">
-                {lookup.className.get(held.classId)} {lookup.subject.get(held.subjectId)?.name}
+                {classNames(held.classIds)} {lookup.subject.get(held.subjectId)?.name}
               </strong>
               , {lookup.teacher.get(held.teacherId)?.name}.{" "}
               {heldEntry?.locked ? "Terkunci." : "Pilih tujuan: hijau aman, kuning melewati batas."}
@@ -580,7 +640,11 @@ export default function BoardPage() {
                 size="sm"
                 variant="secondary"
                 onClick={() =>
-                  commit(entries.map((e) => (e === heldEntry ? { ...e, locked: !e.locked } : e)))
+                  commit(
+                    entries.map((e) =>
+                      heldGroup.includes(e) ? { ...e, locked: !heldEntry.locked } : e
+                    )
+                  )
                 }
               >
                 {heldEntry.locked ? <LockOpen size={16} /> : <Lock size={16} />}
@@ -588,7 +652,7 @@ export default function BoardPage() {
               </Button>
             )}
             {heldEntry && !heldEntry.locked && (
-              <Button size="sm" variant="secondary" onClick={() => commit(entries.filter((e) => e !== heldEntry))}>
+              <Button size="sm" variant="secondary" onClick={() => commit(entries.filter((e) => !heldGroup.includes(e)))}>
                 <PackageOpen size={16} />
                 Lepas
               </Button>

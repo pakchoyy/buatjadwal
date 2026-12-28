@@ -47,7 +47,10 @@ export interface Teacher {
   name: string;
   title?: string; // "S.Pd", "M.Pd", etc (optional)
   offSlotIds?: string[]; // slot waktu yang tidak bisa diajar
+  avoidSlotIds?: string[]; // bisa diajar, tapi sebaiknya dihindari
   maxHoursPerDay?: number; // batas JP mengajar per hari
+  maxConsecutive?: number; // batas JP mengajar tanpa jeda
+  maxGapsPerDay?: number; // batas jam kosong di antara jam mengajar
   createdAt: number;
   updatedAt: number;
 }
@@ -59,6 +62,8 @@ export interface Subject {
   name: string;
   maxHoursPerDay?: number; // batas JP mapel ini per hari di satu kelas
   roomId?: string; // ruangan khusus yang wajib dipakai
+  spaceDays?: boolean; // beri jeda minimal satu hari antar sesi
+  keepWhole?: boolean; // sesi tidak boleh terpotong istirahat
   createdAt: number;
   updatedAt: number;
 }
@@ -68,6 +73,20 @@ export interface Room {
   schoolId: string;
   name: string; // "Lab Komputer", "Lapangan"
   capacity: number; // jumlah kelas yang bisa memakai bersamaan
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type RelationType = "notSameDay" | "notAdjacent" | "notAtEdge" | "sameTime";
+
+/** Aturan antar kartu. `classIds` kosong = berlaku untuk semua kelas. */
+export interface CardRelation {
+  id: string;
+  schoolId: string;
+  type: RelationType;
+  subjectIds: string[]; // dua mapel untuk notSameDay/notAdjacent, satu untuk lainnya
+  classIds: string[];
+  edge?: "first" | "last" | "both"; // hanya untuk notAtEdge
   createdAt: number;
   updatedAt: number;
 }
@@ -91,7 +110,9 @@ export interface TeachingAllocation {
   teacherId: string;
   subjectId: string;
   classId: string;
+  jointClassIds?: string[]; // kelas lain yang belajar bersama (kelas gabungan)
   hoursPerWeek: number;
+  sessionPattern?: number[]; // [2, 2] = dua sesi 2 JP; kosong = otomatis
   createdAt: number;
   updatedAt: number;
 }
@@ -181,6 +202,8 @@ export type TeacherFormData = Omit<Teacher, "id" | "createdAt" | "updatedAt">;
 export type SubjectFormData = Omit<Subject, "id" | "createdAt" | "updatedAt">;
 
 export type RoomFormData = Omit<Room, "id" | "createdAt" | "updatedAt">;
+
+export type CardRelationFormData = Omit<CardRelation, "id" | "createdAt" | "updatedAt">;
 
 export type TimeSlotFormData = Omit<TimeSlot, "id" | "createdAt" | "updatedAt">;
 

@@ -10,6 +10,8 @@ import {
   Teacher,
   Subject,
   Room,
+  CardRelation,
+  CardRelationFormData,
   Day,
   TimeSlot,
   TeachingAllocation,
@@ -52,6 +54,7 @@ export class LocalDB {
     TEACHERS: "jadwal_teachers",
     SUBJECTS: "jadwal_subjects",
     ROOMS: "jadwal_rooms",
+    RELATIONS: "jadwal_relations",
     TIME_SLOTS: "jadwal_timeSlots",
     TEACHING_ALLOCATIONS: "jadwal_teachingAllocations",
     SCHEDULE_ENTRIES: "jadwal_scheduleEntries",
@@ -319,6 +322,15 @@ export class LocalDB {
       throw new Error(depCheck.message);
     }
 
+    // Daftar kelas kosong berarti "semua kelas", jadi aturan yang kehabisan kelas ikut dihapus.
+    this.set(
+      this.KEYS.RELATIONS,
+      this.get<CardRelation>(this.KEYS.RELATIONS)
+        .map((r) => ({ ...r, left: r.classIds.filter((c) => c !== id) }))
+        .filter((r) => r.left.length >= (r.type === "sameTime" ? 2 : Math.min(1, r.classIds.length)))
+        .map(({ left, ...r }) => ({ ...r, classIds: left }))
+    );
+
     const filtered = classes.filter((c) => c.id !== id);
     this.set(this.KEYS.CLASSES, filtered);
   }
@@ -542,6 +554,10 @@ export class LocalDB {
 
     const filtered = subjects.filter((s) => s.id !== id);
     this.set(this.KEYS.SUBJECTS, filtered);
+    this.set(
+      this.KEYS.RELATIONS,
+      this.get<CardRelation>(this.KEYS.RELATIONS).filter((r) => !r.subjectIds.includes(id))
+    );
   }
 
   // ==================== ROOMS ====================
@@ -593,6 +609,33 @@ export class LocalDB {
     this.set(this.KEYS.ROOMS, this.get<Room>(this.KEYS.ROOMS).filter((r) => r.id !== id));
   }
 
+  // ==================== CARD RELATIONS ====================
+
+  static listRelations(schoolId: string): CardRelation[] {
+    return this.get<CardRelation>(this.KEYS.RELATIONS).filter((r) => r.schoolId === schoolId);
+  }
+
+  static createRelation(data: CardRelationFormData): CardRelation {
+    const pair = data.type === "notSameDay" || data.type === "notAdjacent";
+    if (new Set(data.subjectIds.filter(Boolean)).size !== (pair ? 2 : 1)) {
+      throw new Error(pair ? "Pilih dua mapel yang berbeda" : "Pilih mapelnya");
+    }
+    if (data.type === "sameTime" && data.classIds.length < 2) {
+      throw new Error("Pilih minimal dua kelas yang jamnya harus bersamaan");
+    }
+    const now = Date.now();
+    const relation: CardRelation = { id: generateId(), ...data, createdAt: now, updatedAt: now };
+    this.set(this.KEYS.RELATIONS, [...this.get<CardRelation>(this.KEYS.RELATIONS), relation]);
+    return relation;
+  }
+
+  static deleteRelation(id: string): void {
+    this.set(
+      this.KEYS.RELATIONS,
+      this.get<CardRelation>(this.KEYS.RELATIONS).filter((r) => r.id !== id)
+    );
+  }
+
   // ==================== TIME SLOTS ====================
 
   static listTimeSlots(schoolId: string, day?: string): TimeSlot[] {
@@ -641,6 +684,44 @@ export class LocalDB {
     allTimeSlots.push(timeSlot);
     this.set(this.KEYS.TIME_SLOTS, allTimeSlots);
     return timeSlot;
+  }
+
+  /**
+   * Ganti semua slot di hari-hari yang diberikan. Jam pelajaran ke-n memakai ID
+   * lama jam ke-n, jadi jadwal dan jam off guru tetap berlaku. Kartu di jam yang
+   * hilang ikut dihapus (kembali menjadi sisa jam).
+   */
+  static replaceDaySlots(
+    schoolId: string,
+    slots: Omit<TimeSlotFormData, "schoolId">[]
+  ): void {
+    const now = Date.now();
+    const days = new Set(slots.map((s) => s.day));
+    const all = this.get<TimeSlot>(this.KEYS.TIME_SLOTS);
+    const replaced = all.filter((s) => s.schoolId === schoolId && days.has(s.day));
+    const oldLessons = replaced
+      .filter((s) => !s.isBreak)
+      .sort((a, b) => a.slotNumber - b.slotNumber);
+
+    const created = slots.map((slot): TimeSlot => {
+      const at = slot.isBreak ? -1 : oldLessons.findIndex((s) => s.day === slot.day);
+      const reused = at === -1 ? undefined : oldLessons.splice(at, 1)[0];
+      return {
+        ...slot,
+        schoolId,
+        id: reused?.id || generateId(),
+        createdAt: reused?.createdAt || now,
+        updatedAt: now,
+      };
+    });
+
+    const kept = new Set(created.map((s) => s.id));
+    const gone = new Set(replaced.filter((s) => !kept.has(s.id)).map((s) => s.id));
+    this.set(this.KEYS.TIME_SLOTS, [...all.filter((s) => !replaced.includes(s)), ...created]);
+    this.set(
+      this.KEYS.SCHEDULE_ENTRIES,
+      this.get<ScheduleEntry>(this.KEYS.SCHEDULE_ENTRIES).filter((e) => !gone.has(e.timeSlotId))
+    );
   }
 
   /**
@@ -794,7 +875,7 @@ export class LocalDB {
       data.schoolId,
       data.teacherId,
       data.subjectId,
-      data.classId,
+      [data.classId, ...(data.jointClassIds || [])],
       allAllocations
     );
     if (!uniqueValidation.valid) {
@@ -844,14 +925,15 @@ export class LocalDB {
     const keysChanged =
       (updates.teacherId && updates.teacherId !== existingAllocation.teacherId) ||
       (updates.subjectId && updates.subjectId !== existingAllocation.subjectId) ||
-      (updates.classId && updates.classId !== existingAllocation.classId);
+      (updates.classId && updates.classId !== existingAllocation.classId) ||
+      !!updates.jointClassIds;
 
     if (keysChanged) {
       const uniqueValidation = validateTeachingAllocationUnique(
         updatedAllocation.schoolId,
         updatedAllocation.teacherId,
         updatedAllocation.subjectId,
-        updatedAllocation.classId,
+        [updatedAllocation.classId, ...(updatedAllocation.jointClassIds || [])],
         allocations,
         id
       );
@@ -908,6 +990,7 @@ export class LocalDB {
       teachers: this.get<Teacher>(this.KEYS.TEACHERS),
       subjects: this.get<Subject>(this.KEYS.SUBJECTS),
       rooms: this.get<Room>(this.KEYS.ROOMS),
+      relations: this.get<CardRelation>(this.KEYS.RELATIONS),
       timeSlots: this.get<TimeSlot>(this.KEYS.TIME_SLOTS),
       teachingAllocations: this.get<TeachingAllocation>(
         this.KEYS.TEACHING_ALLOCATIONS
@@ -930,6 +1013,7 @@ export class LocalDB {
       if (data.teachers) this.set(this.KEYS.TEACHERS, data.teachers);
       if (data.subjects) this.set(this.KEYS.SUBJECTS, data.subjects);
       if (data.rooms) this.set(this.KEYS.ROOMS, data.rooms);
+      if (data.relations) this.set(this.KEYS.RELATIONS, data.relations);
       if (data.timeSlots) this.set(this.KEYS.TIME_SLOTS, data.timeSlots);
       if (data.teachingAllocations)
         this.set(this.KEYS.TEACHING_ALLOCATIONS, data.teachingAllocations);

@@ -7,7 +7,7 @@ import autoTable, { type RowInput } from "jspdf-autotable";
 import * as XLSX from "xlsx";
 import { LocalDB } from "./db";
 import { getAllScheduleEntries } from "./scheduler";
-import { getBreakLabel, getVisibleSlotNumbers } from "./utils";
+import { getBreakLabel, getVisibleSlotNumbers, joinClassNames } from "./utils";
 import { DAYS, DAY_LABELS, Day, EducationLevel, EDUCATION_LEVEL_LABELS } from "./types";
 
 type SheetRow = Array<string | number | undefined | null>;
@@ -292,12 +292,12 @@ export function exportTeacherScheduleToPdf(schoolId: string, teacherId: string):
       if (!slot) return "-";
       if (slot.isBreak) return getBreakLabel(slot);
 
-      const entry = scheduleEntries.find((item) => item.timeSlotId === slot.id);
-      if (!entry) return "-";
+      const entries = scheduleEntries.filter((item) => item.timeSlotId === slot.id);
+      if (entries.length === 0) return "-";
 
-      const subject = subjects.find((item) => item.id === entry.subjectId);
-      const cls = classes.find((item) => item.id === entry.classId);
-      return `${subject?.name || "-"}\n${cls?.name || "-"}`;
+      const subject = subjects.find((item) => item.id === entries[0].subjectId);
+      const classNames = joinClassNames(classes, entries);
+      return `${subject?.name || "-"}\n${classNames}`;
     }),
   ]);
 
@@ -453,12 +453,12 @@ export function exportTeacherScheduleToXlsx(schoolId: string, teacherId: string)
         if (!slot) return "";
         if (slot.isBreak) return getBreakLabel(slot);
 
-        const entry = scheduleEntries.find((item) => item.timeSlotId === slot.id);
-        if (!entry) return "-";
+        const entries = scheduleEntries.filter((item) => item.timeSlotId === slot.id);
+        if (entries.length === 0) return "-";
 
-        const subject = subjects.find((item) => item.id === entry.subjectId);
-        const cls = classes.find((item) => item.id === entry.classId);
-        return `${subject?.name || "-"} - ${cls?.name || "-"}`;
+        const subject = subjects.find((item) => item.id === entries[0].subjectId);
+        const classNames = joinClassNames(classes, entries);
+        return `${subject?.name || "-"} - ${classNames}`;
       }),
     ]);
   });

@@ -69,8 +69,15 @@ export default function TeachersPage() {
 
   const describeLimits = (teacher: Teacher) => {
     const off = timeSlots.filter((s) => teacher.offSlotIds?.includes(s.id)).length;
+    const avoid = timeSlots.filter((s) => teacher.avoidSlotIds?.includes(s.id)).length;
     return (
-      [off && `${off} jam off`, teacher.maxHoursPerDay && `maks ${teacher.maxHoursPerDay} JP/hari`]
+      [
+        off && `${off} jam off`,
+        avoid && `${avoid} dihindari`,
+        teacher.maxHoursPerDay && `maks ${teacher.maxHoursPerDay} JP/hari`,
+        teacher.maxConsecutive && `${teacher.maxConsecutive} JP nonstop`,
+        teacher.maxGapsPerDay !== undefined && `${teacher.maxGapsPerDay} jam kosong`,
+      ]
         .filter(Boolean)
         .join(", ") || "-"
     );
@@ -170,7 +177,10 @@ export default function TeachersPage() {
       name: teacher.name,
       title: teacher.title || "",
       offSlotIds: teacher.offSlotIds,
+      avoidSlotIds: teacher.avoidSlotIds,
       maxHoursPerDay: teacher.maxHoursPerDay,
+      maxConsecutive: teacher.maxConsecutive,
+      maxGapsPerDay: teacher.maxGapsPerDay,
     });
     setIsModalOpen(true);
   };
@@ -404,23 +414,49 @@ export default function TeachersPage() {
             placeholder="Contoh: S.Pd, M.Pd (opsional)"
           />
 
-          <Input
-            label="Maksimal JP per Hari"
-            type="number"
-            min="1"
-            value={formData.maxHoursPerDay ?? ""}
-            onChange={(e) =>
-              setFormData({ ...formData, maxHoursPerDay: Number(e.target.value) || undefined })
-            }
-            placeholder="Kosongkan jika tidak dibatasi"
-          />
+          <fieldset>
+            <legend className="mb-2 text-sm text-gray-500">
+              Batas per hari. Kosongkan jika tidak dibatasi.
+            </legend>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <Input
+                label="Maksimal JP"
+                type="number"
+                min="1"
+                value={formData.maxHoursPerDay ?? ""}
+                onChange={(e) =>
+                  setFormData({ ...formData, maxHoursPerDay: Number(e.target.value) || undefined })
+                }
+              />
+              <Input
+                label="JP Tanpa Jeda"
+                type="number"
+                min="1"
+                value={formData.maxConsecutive ?? ""}
+                onChange={(e) =>
+                  setFormData({ ...formData, maxConsecutive: Number(e.target.value) || undefined })
+                }
+              />
+              <Input
+                label="Jam Kosong"
+                type="number"
+                min="0"
+                value={formData.maxGapsPerDay ?? ""}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    maxGapsPerDay: e.target.value === "" ? undefined : Number(e.target.value),
+                  })
+                }
+              />
+            </div>
+          </fieldset>
 
           <TeacherAvailability
             timeSlots={timeSlots}
             offSlotIds={formData.offSlotIds || []}
-            onChange={(offSlotIds) =>
-              setFormData({ ...formData, offSlotIds: offSlotIds.length ? offSlotIds : undefined })
-            }
+            avoidSlotIds={formData.avoidSlotIds || []}
+            onChange={(value) => setFormData({ ...formData, ...value })}
           />
 
           <div className="flex justify-end space-x-3 pt-4">

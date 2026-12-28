@@ -11,9 +11,11 @@ import { AlertCircle, Eye, Info, Lightbulb, Move, RotateCcw, Sparkles, Trash2 } 
 import Button from "@/components/ui/Button";
 import Alert from "@/components/ui/Alert";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import QualityPanel from "@/components/generate/QualityPanel";
+import StepAssistant from "@/components/generate/StepAssistant";
 import Select from "@/components/ui/Select";
 import { LocalDB } from "@/lib/db";
-import { ScheduleResult, clearSchedule, generateSchedule, getAllScheduleEntries } from "@/lib/scheduler";
+import { EFFORTS, GenerateEffort, ScheduleResult, clearSchedule, generateSchedule, getAllScheduleEntries } from "@/lib/scheduler";
 import { AlertState, ScheduleGenerateMode } from "@/lib/types";
 import { Analytics, trackError } from "@/lib/analytics";
 
@@ -23,6 +25,7 @@ export default function GeneratePage() {
   const [showRegenConfirm, setShowRegenConfirm] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [generateMode, setGenerateMode] = useState<ScheduleGenerateMode>("spread");
+  const [effort, setEffort] = useState<GenerateEffort>("normal");
   const [alert, setAlert] = useState<AlertState>({
     show: false,
     type: "info",
@@ -39,7 +42,7 @@ export default function GeneratePage() {
     const startTime = Date.now();
 
     try {
-      const scheduleResult = await generateSchedule(school.id, generateMode);
+      const scheduleResult = await generateSchedule(school.id, generateMode, effort);
       setResult(scheduleResult);
 
       const elapsed = Date.now() - startTime;
@@ -149,6 +152,8 @@ export default function GeneratePage() {
           </div>
         )}
 
+        <StepAssistant />
+
         {/* Info Card */}
         <div className="bg-white rounded-lg shadow-sm p-6 mb-6">
           <h2 className="text-xl font-bold text-gray-900 mb-4">
@@ -163,9 +168,9 @@ export default function GeneratePage() {
             <li>Memastikan tidak ada bentrok guru (1 guru tidak ngajar 2 kelas di jam sama)</li>
             <li>Memastikan tidak ada bentrok kelas (1 kelas tidak ada 2 mapel di jam sama)</li>
             <li>Mengutamakan guru dengan beban mengajar paling banyak</li>
-            <li>Mematuhi jam off guru, batas JP per hari, dan pemakaian ruangan khusus</li>
+            <li>Mematuhi batasan guru, ruangan, pola sesi, kelas gabungan, dan aturan antar mapel</li>
             <li>Mempertahankan kartu yang dikunci di menu Atur Manual</li>
-            <li>Mencoba sampai 25x dan menyimpan hasil terbaik</li>
+            <li>Mencoba berkali-kali dan menyimpan hasil terbaik</li>
           </ul>
 
           {/* Tips Box */}
@@ -195,7 +200,7 @@ export default function GeneratePage() {
             </div>
           </div>
 
-          <div className="mt-5">
+          <div className="mt-5 space-y-4">
             <Select
               label="Aturan Generate"
               value={generateMode}
@@ -221,6 +226,21 @@ export default function GeneratePage() {
                     ? "Mode ini menjaga mapel yang sama lebih berdekatan di hari yang sama."
                     : "Mode ini cocok untuk mapel 2-3 jam supaya tampil berurutan dalam satu blok."
               }
+            />
+            <Select
+              label="Optimasi"
+              value={effort}
+              onChange={(e) => setEffort(e.target.value as GenerateEffort)}
+              options={(
+                [
+                  ["fast", "Cepat"],
+                  ["normal", "Standar"],
+                  ["max", "Maksimal"],
+                ] as const
+              ).map(([value, label]) => ({
+                value,
+                label: `${label} - sampai ${EFFORTS[value].attempts}x percobaan, paling lama ${EFFORTS[value].budgetMs / 1000} detik`,
+              }))}
             />
           </div>
         </div>
@@ -290,6 +310,8 @@ export default function GeneratePage() {
                 </p>
               </div>
             </div>
+
+            {result.stats.successfullyScheduled > 0 && <QualityPanel quality={result.quality} />}
 
             {/* Failed Tickets */}
             {result.failedTickets.length > 0 && (

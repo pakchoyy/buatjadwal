@@ -24,6 +24,7 @@ const routeTitles: Record<string, string> = {
   "/time-slots": "Slot Waktu",
   "/teaching-allocations": "Alokasi Mengajar",
   "/generate": "Generate Jadwal",
+  "/rules": "Aturan Jadwal",
   "/board": "Atur Manual",
   "/schedules": "Jadwal Umum",
   "/schedules/teacher": "Jadwal per Guru",

@@ -7,10 +7,15 @@ import { LocalDB } from "./db";
 import {
   EngineData,
   Placement,
+  QualityScore,
+  SolveOptions,
   checkSlot,
+  classesOf,
   diagnose,
   remainingHours,
+  scoreSchedule,
   solve,
+  verifySchedule,
 } from "./schedule-engine";
 import { ScheduleEntry, ScheduleGenerateMode } from "./types";
 import { generateId } from "./utils";
@@ -30,7 +35,17 @@ export interface ScheduleResult {
     remainingHours: number;
   }[];
   problems: string[];
+  quality: QualityScore;
 }
+
+export type GenerateEffort = "fast" | "normal" | "max";
+
+/** Batas percobaan dan waktu; yang tercapai lebih dulu yang berlaku. */
+export const EFFORTS: Record<GenerateEffort, Required<SolveOptions>> = {
+  fast: { attempts: 12, budgetMs: 4000 },
+  normal: { attempts: 25, budgetMs: 9000 },
+  max: { attempts: 45, budgetMs: 24000 },
+};
 
 export function loadEngineData(schoolId: string): EngineData {
   return {
@@ -40,6 +55,7 @@ export function loadEngineData(schoolId: string): EngineData {
     subjects: LocalDB.listSubjects(schoolId),
     rooms: LocalDB.listRooms(schoolId),
     allocations: LocalDB.listTeachingAllocations(schoolId),
+    relations: LocalDB.listRelations(schoolId),
   };
 }
 
@@ -53,24 +69,28 @@ const cellKey = (e: { timeSlotId: string; classId: string }) => `${e.timeSlotId}
 /** Susun ulang jadwal. Kartu yang dikunci tetap di tempatnya. */
 export async function generateSchedule(
   schoolId: string,
-  mode: ScheduleGenerateMode = "spread"
+  mode: ScheduleGenerateMode = "spread",
+  effort: GenerateEffort = "normal"
 ): Promise<ScheduleResult> {
   const data = loadEngineData(schoolId);
   const locked = getAllScheduleEntries(schoolId).filter((e) => e.locked);
-  const { placements, unplaced, attempts } = await solve(data, mode, locked as Placement[]);
-
-  const lockedByCell = new Map(locked.map((e) => [cellKey(e), e]));
-  saveScheduleEntries(
-    schoolId,
-    placements.map((p) => {
-      const kept = lockedByCell.get(cellKey(p));
-      return kept && kept.teacherId === p.teacherId && kept.subjectId === p.subjectId
-        ? kept
-        : toEntry(schoolId, p);
-    })
+  const { placements, unplaced, attempts } = await solve(
+    data,
+    mode,
+    locked as Placement[],
+    EFFORTS[effort]
   );
 
-  const failed = unplaced.reduce((n, u) => n + u.hours, 0);
+  const lockedByCell = new Map(locked.map((e) => [cellKey(e), e]));
+  const entries = placements.map((p) => {
+    const kept = lockedByCell.get(cellKey(p));
+    return kept && kept.teacherId === p.teacherId && kept.subjectId === p.subjectId
+      ? kept
+      : toEntry(schoolId, p);
+  });
+  saveScheduleEntries(schoolId, entries);
+
+  const failed = unplaced.reduce((n, u) => n + u.hours * classesOf(u.allocation).length, 0);
   const placed = placements.length;
   const problems = diagnose(data);
   return {
@@ -85,10 +105,13 @@ export async function generateSchedule(
     failedTickets: unplaced.map(({ allocation, hours }) => ({
       teacherName: data.teachers.find((t) => t.id === allocation.teacherId)?.name || "Unknown",
       subjectName: data.subjects.find((s) => s.id === allocation.subjectId)?.name || "Unknown",
-      className: data.classes.find((c) => c.id === allocation.classId)?.name || "Unknown",
+      className: classesOf(allocation)
+        .map((id) => data.classes.find((c) => c.id === id)?.name || "Unknown")
+        .join(" + "),
       remainingHours: hours,
     })),
     problems,
+    quality: scoreSchedule(data, entries, verifySchedule(data, entries)),
   };
 }
 
@@ -99,20 +122,23 @@ export async function fillRemaining(
   entries: ScheduleEntry[]
 ): Promise<ScheduleEntry[]> {
   // "block" memakai batas harian paling longgar, jadi jadwal dari mode apa pun bisa dilengkapi.
-  const { placements } = await solve(data, "block", entries as Placement[], 2000);
+  const { placements } = await solve(data, "block", entries as Placement[], {
+    budgetMs: 2000,
+  });
   const result = [...entries];
   const left = new Map(remainingHours(data.allocations, entries).map((r) => [r.allocation.id, r.hours]));
+  const existing = new Set(entries.map(cellKey));
   for (const p of placements) {
     const allocation = data.allocations.find(
       (a) =>
-        a.classId === p.classId &&
-        a.teacherId === p.teacherId &&
-        a.subjectId === p.subjectId
+        a.classId === p.classId && a.teacherId === p.teacherId && a.subjectId === p.subjectId
     );
     const slot = data.timeSlots.find((s) => s.id === p.timeSlotId);
-    if (!allocation || !slot || !left.get(allocation.id)) continue;
-    if (checkSlot(data, result, p, slot).level === "conflict") continue;
-    result.push(toEntry(schoolId, p));
+    if (!allocation || !slot || !left.get(allocation.id) || existing.has(cellKey(p))) continue;
+    // Kelas gabungan dipasang sekaligus atau tidak sama sekali.
+    const session = classesOf(allocation).map((classId) => ({ ...p, classId }));
+    if (session.some((s) => checkSlot(data, result, s, slot).level === "conflict")) continue;
+    result.push(...session.map((s) => toEntry(schoolId, s)));
     left.set(allocation.id, left.get(allocation.id)! - 1);
   }
   return result;

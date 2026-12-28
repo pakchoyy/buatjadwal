@@ -288,3 +288,30 @@ export function getVisibleSlotNumbers(
 export function getBreakLabel(slot: { activityLabel?: string }): string {
   return slot.activityLabel || "Istirahat";
 }
+
+/**
+ * Nama kelas dari beberapa entry di jam yang sama (kelas gabungan): "7A + 7B"
+ */
+export function joinClassNames(
+  classes: { id: string; name: string }[],
+  entries: { classId: string }[]
+): string {
+  return (
+    entries
+      .map((e) => classes.find((c) => c.id === e.classId)?.name || "-")
+      .sort((a, b) => a.localeCompare(b, "id", { numeric: true }))
+      .join(" + ") || "-"
+  );
+}
+
+/**
+ * Semua cara membagi JP menjadi sesi, misalnya 4 menjadi [4], [3,1], [2,2], [2,1,1], ...
+ */
+export function sessionPatterns(hours: number, max = 4): number[][] {
+  if (hours === 0) return [[]];
+  const result: number[][] = [];
+  for (let first = Math.min(hours, max); first >= 1; first--) {
+    for (const rest of sessionPatterns(hours - first, first)) result.push([first, ...rest]);
+  }
+  return result;
+}

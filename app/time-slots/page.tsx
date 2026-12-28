@@ -5,16 +5,17 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { Clock, Download, Pencil, Plus, Sunrise, Trash2, Upload } from "lucide-react";
+import { Clock, Download, Pencil, Plus, Sunrise, Trash2, Upload, Wand2 } from "lucide-react";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import Input from "@/components/ui/Input";
 import Select from "@/components/ui/Select";
 import Alert from "@/components/ui/Alert";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import SlotGeneratorModal from "@/components/time-slots/SlotGeneratorModal";
 import MorningActivityModal from "@/components/time-slots/MorningActivityModal";
 import { LocalDB } from "@/lib/db";
-import { TimeSlot, AlertState, TimeSlotFormData, DAYS, DAY_LABELS, Day } from "@/lib/types";
+import { TimeSlot, AlertState, TimeSlotFormData, DAYS, DAY_LABELS, Day, SchoolLevel } from "@/lib/types";
 import { getBreakLabel, getDayLabel, formatTimeRange } from "@/lib/utils";
 import { downloadTemplate, parseExcelFile } from "@/lib/spreadsheet-import";
 import { Analytics } from "@/lib/analytics";
@@ -22,6 +23,7 @@ import { Analytics } from "@/lib/analytics";
 export default function TimeSlotsPage() {
   const [timeSlots, setTimeSlots] = useState<TimeSlot[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [generatorLevel, setGeneratorLevel] = useState<SchoolLevel | null>(null);
   const [isActivityOpen, setIsActivityOpen] = useState(false);
   const [editingSlot, setEditingSlot] = useState<TimeSlot | null>(null);
   const [formData, setFormData] = useState<TimeSlotFormData>({
@@ -263,6 +265,21 @@ export default function TimeSlotsPage() {
             <Plus size={16} />
             Tambah Slot
           </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              const school = LocalDB.getSchool();
+              if (school) return setGeneratorLevel(school.level || "smp");
+              setAlert({
+                show: true,
+                type: "error",
+                message: "Silakan buat data sekolah terlebih dahulu",
+              });
+            }}
+          >
+            <Wand2 size={16} />
+            Buat Otomatis
+          </Button>
           {timeSlots.length > 0 && (
             <Button variant="secondary" onClick={() => setIsActivityOpen(true)}>
               <Sunrise size={16} />
@@ -480,6 +497,22 @@ export default function TimeSlotsPage() {
           </div>
         </form>
       </Modal>
+
+      {generatorLevel && (
+        <SlotGeneratorModal
+          level={generatorLevel}
+          hasSlots={timeSlots.length > 0}
+          onClose={() => setGeneratorLevel(null)}
+          onSubmit={(slots) => {
+            const school = LocalDB.getSchool();
+            if (!school) return;
+            LocalDB.replaceDaySlots(school.id, slots);
+            setGeneratorLevel(null);
+            loadTimeSlots();
+            setAlert({ show: true, type: "success", message: `${slots.length} slot waktu dibuat.` });
+          }}
+        />
+      )}
 
       {isActivityOpen && (
         <MorningActivityModal
