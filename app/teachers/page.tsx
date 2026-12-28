@@ -11,8 +11,9 @@ import Modal from "@/components/ui/Modal";
 import Input from "@/components/ui/Input";
 import Alert from "@/components/ui/Alert";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import TeacherAvailability from "@/components/teachers/TeacherAvailability";
 import { LocalDB } from "@/lib/db";
-import { Teacher, AlertState, TeacherFormData } from "@/lib/types";
+import { Teacher, TimeSlot, AlertState, TeacherFormData } from "@/lib/types";
 import { filterBySearch } from "@/lib/utils";
 import { downloadTemplate, parseExcelFile } from "@/lib/spreadsheet-import";
 import { Analytics } from "@/lib/analytics";
@@ -20,6 +21,7 @@ import { Analytics } from "@/lib/analytics";
 export default function TeachersPage() {
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [filteredTeachers, setFilteredTeachers] = useState<Teacher[]>([]);
+  const [timeSlots, setTimeSlots] = useState<TimeSlot[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingTeacher, setEditingTeacher] = useState<Teacher | null>(null);
@@ -61,7 +63,17 @@ export default function TeachersPage() {
     if (school) {
       const data = LocalDB.listTeachers(school.id);
       setTeachers(data);
+      setTimeSlots(LocalDB.listTimeSlots(school.id).filter((s) => !s.isBreak));
     }
+  };
+
+  const describeLimits = (teacher: Teacher) => {
+    const off = timeSlots.filter((s) => teacher.offSlotIds?.includes(s.id)).length;
+    return (
+      [off && `${off} jam off`, teacher.maxHoursPerDay && `maks ${teacher.maxHoursPerDay} JP/hari`]
+        .filter(Boolean)
+        .join(", ") || "-"
+    );
   };
 
   const handleDownloadTemplate = () => {
@@ -157,6 +169,8 @@ export default function TeachersPage() {
       code: teacher.code,
       name: teacher.name,
       title: teacher.title || "",
+      offSlotIds: teacher.offSlotIds,
+      maxHoursPerDay: teacher.maxHoursPerDay,
     });
     setIsModalOpen(true);
   };
@@ -301,6 +315,9 @@ export default function TeachersPage() {
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                     Gelar
                   </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    Batasan
+                  </th>
                   <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
                     Aksi
                   </th>
@@ -320,6 +337,9 @@ export default function TeachersPage() {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                       {teacher.title || "-"}
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                      {describeLimits(teacher)}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                       <div className="flex items-center justify-end gap-2">
@@ -358,6 +378,7 @@ export default function TeachersPage() {
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         title={editingTeacher ? "Edit Guru" : "Tambah Guru"}
+        size="lg"
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           <Input
@@ -381,6 +402,25 @@ export default function TeachersPage() {
             value={formData.title}
             onChange={(e) => setFormData({ ...formData, title: e.target.value })}
             placeholder="Contoh: S.Pd, M.Pd (opsional)"
+          />
+
+          <Input
+            label="Maksimal JP per Hari"
+            type="number"
+            min="1"
+            value={formData.maxHoursPerDay ?? ""}
+            onChange={(e) =>
+              setFormData({ ...formData, maxHoursPerDay: Number(e.target.value) || undefined })
+            }
+            placeholder="Kosongkan jika tidak dibatasi"
+          />
+
+          <TeacherAvailability
+            timeSlots={timeSlots}
+            offSlotIds={formData.offSlotIds || []}
+            onChange={(offSlotIds) =>
+              setFormData({ ...formData, offSlotIds: offSlotIds.length ? offSlotIds : undefined })
+            }
           />
 
           <div className="flex justify-end space-x-3 pt-4">

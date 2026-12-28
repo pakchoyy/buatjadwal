@@ -9,6 +9,8 @@ import {
   EducationLevel,
   Teacher,
   Subject,
+  Room,
+  Day,
   TimeSlot,
   TeachingAllocation,
   ScheduleEntry,
@@ -16,10 +18,11 @@ import {
   ClassFormData,
   TeacherFormData,
   SubjectFormData,
+  RoomFormData,
   TimeSlotFormData,
   TeachingAllocationFormData,
 } from "./types";
-import { generateId, safeJsonParse, sanitizeInput } from "./utils";
+import { addMinutes, generateId, safeJsonParse, sanitizeInput } from "./utils";
 import {
   validateSchoolLimit,
   validateSchoolForm,
@@ -48,6 +51,7 @@ export class LocalDB {
     CLASSES: "jadwal_classes",
     TEACHERS: "jadwal_teachers",
     SUBJECTS: "jadwal_subjects",
+    ROOMS: "jadwal_rooms",
     TIME_SLOTS: "jadwal_timeSlots",
     TEACHING_ALLOCATIONS: "jadwal_teachingAllocations",
     SCHEDULE_ENTRIES: "jadwal_scheduleEntries",
@@ -540,6 +544,55 @@ export class LocalDB {
     this.set(this.KEYS.SUBJECTS, filtered);
   }
 
+  // ==================== ROOMS ====================
+
+  static listRooms(schoolId: string): Room[] {
+    return this.get<Room>(this.KEYS.ROOMS).filter((r) => r.schoolId === schoolId);
+  }
+
+  /** Buat ruangan baru, atau perbarui bila `id` diisi. */
+  static saveRoom(data: RoomFormData, id?: string): Room {
+    const name = data.name.trim();
+    if (!name) throw new Error("Nama ruangan wajib diisi");
+    if (!Number.isInteger(data.capacity) || data.capacity < 1) {
+      throw new Error("Kapasitas minimal 1 kelas");
+    }
+
+    const rooms = this.get<Room>(this.KEYS.ROOMS);
+    if (
+      rooms.some(
+        (r) =>
+          r.id !== id &&
+          r.schoolId === data.schoolId &&
+          r.name.toLowerCase() === name.toLowerCase()
+      )
+    ) {
+      throw new Error(`Ruangan "${name}" sudah ada`);
+    }
+
+    const now = Date.now();
+    const existing = rooms.find((r) => r.id === id);
+    const room: Room = {
+      id: existing?.id || generateId(),
+      ...data,
+      name,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    this.set(this.KEYS.ROOMS, existing ? rooms.map((r) => (r.id === id ? room : r)) : [...rooms, room]);
+    return room;
+  }
+
+  static deleteRoom(id: string): void {
+    const users = this.get<Subject>(this.KEYS.SUBJECTS).filter((s) => s.roomId === id);
+    if (users.length > 0) {
+      throw new Error(
+        `Ruangan masih dipakai oleh ${users.map((s) => s.name).join(", ")}. Ubah mapelnya dulu.`
+      );
+    }
+    this.set(this.KEYS.ROOMS, this.get<Room>(this.KEYS.ROOMS).filter((r) => r.id !== id));
+  }
+
   // ==================== TIME SLOTS ====================
 
   static listTimeSlots(schoolId: string, day?: string): TimeSlot[] {
@@ -588,6 +641,58 @@ export class LocalDB {
     allTimeSlots.push(timeSlot);
     this.set(this.KEYS.TIME_SLOTS, allTimeSlots);
     return timeSlot;
+  }
+
+  /**
+   * Sisipkan kegiatan sebelum jam pertama, lalu geser semua slot hari itu.
+   * ID slot tidak berubah, jadi jadwal dan jam off guru tetap berlaku.
+   */
+  static insertMorningActivity(
+    schoolId: string,
+    days: Day[],
+    label: string,
+    minutes: number
+  ): void {
+    const activityLabel = label.trim();
+    if (!activityLabel) throw new Error("Nama kegiatan wajib diisi");
+    if (!Number.isInteger(minutes) || minutes < 1) throw new Error("Durasi minimal 1 menit");
+    if (days.length === 0) throw new Error("Pilih minimal satu hari");
+
+    const now = Date.now();
+    let slots = this.get<TimeSlot>(this.KEYS.TIME_SLOTS);
+    for (const day of days) {
+      const daySlots = slots
+        .filter((s) => s.schoolId === schoolId && s.day === day)
+        .sort((a, b) => a.slotNumber - b.slotNumber);
+      if (daySlots.length === 0) continue;
+
+      const first = daySlots[0];
+      const ids = new Set(daySlots.map((s) => s.id));
+      slots = slots.map((s) =>
+        ids.has(s.id)
+          ? {
+              ...s,
+              slotNumber: s.slotNumber + 1,
+              startTime: addMinutes(s.startTime, minutes),
+              endTime: addMinutes(s.endTime, minutes),
+              updatedAt: now,
+            }
+          : s
+      );
+      slots.push({
+        id: generateId(),
+        schoolId,
+        day,
+        slotNumber: first.slotNumber,
+        startTime: first.startTime,
+        endTime: addMinutes(first.startTime, minutes),
+        isBreak: true,
+        activityLabel,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    this.set(this.KEYS.TIME_SLOTS, slots);
   }
 
   static updateTimeSlot(
@@ -802,6 +907,7 @@ export class LocalDB {
       classes: this.get<Class>(this.KEYS.CLASSES),
       teachers: this.get<Teacher>(this.KEYS.TEACHERS),
       subjects: this.get<Subject>(this.KEYS.SUBJECTS),
+      rooms: this.get<Room>(this.KEYS.ROOMS),
       timeSlots: this.get<TimeSlot>(this.KEYS.TIME_SLOTS),
       teachingAllocations: this.get<TeachingAllocation>(
         this.KEYS.TEACHING_ALLOCATIONS
@@ -823,6 +929,7 @@ export class LocalDB {
       if (data.classes) this.set(this.KEYS.CLASSES, data.classes);
       if (data.teachers) this.set(this.KEYS.TEACHERS, data.teachers);
       if (data.subjects) this.set(this.KEYS.SUBJECTS, data.subjects);
+      if (data.rooms) this.set(this.KEYS.ROOMS, data.rooms);
       if (data.timeSlots) this.set(this.KEYS.TIME_SLOTS, data.timeSlots);
       if (data.teachingAllocations)
         this.set(this.KEYS.TEACHING_ALLOCATIONS, data.teachingAllocations);

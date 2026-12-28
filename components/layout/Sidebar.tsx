@@ -17,6 +17,7 @@ import {
   Home,
   Info,
   Mail,
+  Move,
   Users,
   Zap,
   type LucideIcon,
@@ -37,6 +38,7 @@ const navItems: NavItem[] = [
   { href: "/time-slots", label: "Slot Waktu", icon: Clock },
   { href: "/teaching-allocations", label: "Alokasi Mengajar", icon: ClipboardList },
   { href: "/generate", label: "Generate Jadwal", icon: Zap },
+  { href: "/board", label: "Atur Manual", icon: Move },
   { href: "/schedules", label: "Lihat Jadwal", icon: CalendarDays },
 ];
 

@@ -1,28 +1,21 @@
 /**
- * Scheduler Algorithm - Generate jadwal otomatis
- * Berdasarkan: 03-Algoritma-Generate-Jadwal.md
+ * Penghubung antara data tersimpan (LocalDB) dan mesin jadwal.
+ * Aturan bentrok dan algoritma ada di schedule-engine.ts.
  */
 
 import { LocalDB } from "./db";
 import {
-  TeachingAllocation,
-  TimeSlot,
-  ScheduleEntry,
-  Class,
-  ScheduleGenerateMode,
-} from "./types";
+  EngineData,
+  Placement,
+  checkSlot,
+  diagnose,
+  remainingHours,
+  solve,
+} from "./schedule-engine";
+import { ScheduleEntry, ScheduleGenerateMode } from "./types";
 import { generateId } from "./utils";
 
-interface ScheduleTicket {
-  allocationId: string;
-  teacherId: string;
-  subjectId: string;
-  classId: string;
-  className: string;
-  remainingHours: number;
-}
-
-interface ScheduleResult {
+export interface ScheduleResult {
   success: boolean;
   message: string;
   stats: {
@@ -36,404 +29,100 @@ interface ScheduleResult {
     className: string;
     remainingHours: number;
   }[];
+  problems: string[];
 }
 
-export class Scheduler {
-  private schoolId: string;
-  private mode: ScheduleGenerateMode;
-  private allocations: TeachingAllocation[];
-  private timeSlots: TimeSlot[];
-  private classes: Class[];
-  private scheduleEntries: Map<string, ScheduleEntry>; // key: timeSlotId-classId
-  private teacherSchedule: Map<string, Set<string>>; // teacherId -> Set<timeSlotId>
-  private lastScheduledSlotByAllocation: Map<string, TimeSlot>;
+export function loadEngineData(schoolId: string): EngineData {
+  return {
+    timeSlots: LocalDB.listTimeSlots(schoolId),
+    classes: LocalDB.listClasses(schoolId),
+    teachers: LocalDB.listTeachers(schoolId),
+    subjects: LocalDB.listSubjects(schoolId),
+    rooms: LocalDB.listRooms(schoolId),
+    allocations: LocalDB.listTeachingAllocations(schoolId),
+  };
+}
 
-  constructor(schoolId: string, mode: ScheduleGenerateMode = "spread") {
-    this.schoolId = schoolId;
-    this.mode = mode;
-    this.allocations = LocalDB.listTeachingAllocations(schoolId);
-    this.timeSlots = LocalDB.listTimeSlots(schoolId).filter(
-      (slot) => !slot.isBreak
+function toEntry(schoolId: string, placement: Placement): ScheduleEntry {
+  const now = Date.now();
+  return { id: generateId(), schoolId, ...placement, createdAt: now, updatedAt: now };
+}
+
+const cellKey = (e: { timeSlotId: string; classId: string }) => `${e.timeSlotId}|${e.classId}`;
+
+/** Susun ulang jadwal. Kartu yang dikunci tetap di tempatnya. */
+export async function generateSchedule(
+  schoolId: string,
+  mode: ScheduleGenerateMode = "spread"
+): Promise<ScheduleResult> {
+  const data = loadEngineData(schoolId);
+  const locked = getAllScheduleEntries(schoolId).filter((e) => e.locked);
+  const { placements, unplaced, attempts } = await solve(data, mode, locked as Placement[]);
+
+  const lockedByCell = new Map(locked.map((e) => [cellKey(e), e]));
+  saveScheduleEntries(
+    schoolId,
+    placements.map((p) => {
+      const kept = lockedByCell.get(cellKey(p));
+      return kept && kept.teacherId === p.teacherId && kept.subjectId === p.subjectId
+        ? kept
+        : toEntry(schoolId, p);
+    })
+  );
+
+  const failed = unplaced.reduce((n, u) => n + u.hours, 0);
+  const placed = placements.length;
+  const problems = diagnose(data);
+  return {
+    success: failed === 0 && placed > 0,
+    message:
+      placed === 0
+        ? problems[0] || "Tidak ada jam pelajaran yang bisa dijadwalkan."
+        : failed === 0
+          ? `Jadwal berhasil dibuat! ${placed} jam pelajaran terjadwal.`
+          : `Jadwal terbaik dari ${attempts} percobaan: ${placed} dari ${placed + failed} jam terjadwal, ${failed} jam belum terpasang.`,
+    stats: { totalTickets: placed + failed, successfullyScheduled: placed, failed },
+    failedTickets: unplaced.map(({ allocation, hours }) => ({
+      teacherName: data.teachers.find((t) => t.id === allocation.teacherId)?.name || "Unknown",
+      subjectName: data.subjects.find((s) => s.id === allocation.subjectId)?.name || "Unknown",
+      className: data.classes.find((c) => c.id === allocation.classId)?.name || "Unknown",
+      remainingHours: hours,
+    })),
+    problems,
+  };
+}
+
+/** Pasang sisa jam ke tempat kosong tanpa menggeser kartu yang sudah ada. */
+export async function fillRemaining(
+  schoolId: string,
+  data: EngineData,
+  entries: ScheduleEntry[]
+): Promise<ScheduleEntry[]> {
+  // "block" memakai batas harian paling longgar, jadi jadwal dari mode apa pun bisa dilengkapi.
+  const { placements } = await solve(data, "block", entries as Placement[], 2000);
+  const result = [...entries];
+  const left = new Map(remainingHours(data.allocations, entries).map((r) => [r.allocation.id, r.hours]));
+  for (const p of placements) {
+    const allocation = data.allocations.find(
+      (a) =>
+        a.classId === p.classId &&
+        a.teacherId === p.teacherId &&
+        a.subjectId === p.subjectId
     );
-    this.classes = LocalDB.listClasses(schoolId);
-    this.scheduleEntries = new Map();
-    this.teacherSchedule = new Map();
-    this.lastScheduledSlotByAllocation = new Map();
+    const slot = data.timeSlots.find((s) => s.id === p.timeSlotId);
+    if (!allocation || !slot || !left.get(allocation.id)) continue;
+    if (checkSlot(data, result, p, slot).level === "conflict") continue;
+    result.push(toEntry(schoolId, p));
+    left.set(allocation.id, left.get(allocation.id)! - 1);
   }
+  return result;
+}
 
-  /**
-   * Main method - Generate complete schedule with retry mechanism
-   */
-  public generateSchedule(): ScheduleResult {
-    const MAX_ATTEMPTS = 3;
-    let bestResult: ScheduleResult | null = null;
-    let bestSuccessCount = 0;
-
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      // Clear and reset for this attempt
-      this.clearExistingSchedule();
-
-      // Build tickets
-      const tickets = this.buildTickets();
-
-      // Sort tickets with different shuffle per attempt
-      const sortedTickets = this.sortTickets(tickets, attempt);
-
-      // Assign tickets to slots
-      const failedTickets: ScheduleTicket[] = [];
-      let successCount = 0;
-
-      for (const ticket of sortedTickets) {
-        const assigned = this.assignTicket(ticket);
-        if (assigned) {
-          successCount++;
-          ticket.remainingHours--;
-
-          // If ticket still has remaining hours, add back to queue
-          if (ticket.remainingHours > 0) {
-            sortedTickets.push(ticket);
-          }
-        } else {
-          failedTickets.push(ticket);
-        }
-      }
-
-      // Build result for this attempt
-      const result = this.buildResult(tickets.length, successCount, failedTickets, attempt);
-
-      // Track best result
-      if (successCount > bestSuccessCount) {
-        bestSuccessCount = successCount;
-        bestResult = result;
-
-        // If perfect solution found, use it immediately
-        if (failedTickets.length === 0) {
-          this.saveSchedule();
-          return result;
-        }
-      }
-
-      // If not last attempt, don't save yet
-      if (attempt < MAX_ATTEMPTS) {
-        console.log(`Attempt ${attempt} - Success: ${successCount}/${tickets.length}`);
-      }
-    }
-
-    // Save the best result
-    this.saveSchedule();
-    return bestResult!;
-  }
-
-  /**
-   * Clear existing schedule entries
-   */
-  private clearExistingSchedule(): void {
-    // This will be handled by LocalDB clear method
-    // For now, we just reset internal state
-    this.scheduleEntries.clear();
-    this.teacherSchedule.clear();
-    this.lastScheduledSlotByAllocation.clear();
-  }
-
-  /**
-   * Build tickets from teaching allocations
-   * Each allocation generates N tickets based on hoursPerWeek
-   */
-  private buildTickets(): ScheduleTicket[] {
-    const tickets: ScheduleTicket[] = [];
-
-    for (const allocation of this.allocations) {
-      const cls = this.classes.find((c) => c.id === allocation.classId);
-      if (!cls) continue;
-
-      // Create N tickets for N hours
-      for (let i = 0; i < allocation.hoursPerWeek; i++) {
-        tickets.push({
-          allocationId: allocation.id,
-          teacherId: allocation.teacherId,
-          subjectId: allocation.subjectId,
-          classId: allocation.classId,
-          className: cls.name,
-          remainingHours: 1, // Each ticket represents 1 hour
-        });
-      }
-    }
-
-    return tickets;
-  }
-
-  /**
-   * Sort tickets by priority (heuristic)
-   * Prioritize:
-   * 1. Teachers with most total hours (less flexible)
-   * 2. Classes with fewer available slots
-   * 3. Random shuffle within same priority to vary distribution
-   * 
-   * @param attempt - Current attempt number (for seeded randomness)
-   */
-  private sortTickets(tickets: ScheduleTicket[], attempt: number = 1): ScheduleTicket[] {
-    // Count total hours per teacher
-    const teacherHours = new Map<string, number>();
-    for (const ticket of tickets) {
-      teacherHours.set(
-        ticket.teacherId,
-        (teacherHours.get(ticket.teacherId) || 0) + 1
-      );
-    }
-
-    // Create a copy to avoid mutating original
-    const ticketsCopy = [...tickets];
-
-    // Shuffle more aggressively on retry attempts
-    if (attempt > 1) {
-      // Fisher-Yates shuffle
-      for (let i = ticketsCopy.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [ticketsCopy[i], ticketsCopy[j]] = [ticketsCopy[j], ticketsCopy[i]];
-      }
-    }
-
-    if (this.mode === "block") {
-      return ticketsCopy.sort((a, b) => {
-        const aHours = teacherHours.get(a.teacherId) || 0;
-        const bHours = teacherHours.get(b.teacherId) || 0;
-
-        if (bHours !== aHours) {
-          return bHours - aHours;
-        }
-
-        if (a.allocationId !== b.allocationId) {
-          return a.allocationId.localeCompare(b.allocationId);
-        }
-
-        return a.className.localeCompare(b.className);
-      });
-    }
-
-    if (this.mode === "compact") {
-      return ticketsCopy.sort((a, b) => {
-        const aKey = `${a.teacherId}-${a.classId}-${a.subjectId}`;
-        const bKey = `${b.teacherId}-${b.classId}-${b.subjectId}`;
-
-        const aHours = teacherHours.get(a.teacherId) || 0;
-        const bHours = teacherHours.get(b.teacherId) || 0;
-
-        if (bHours !== aHours) {
-          return bHours - aHours;
-        }
-
-        if (aKey !== bKey) {
-          return aKey.localeCompare(bKey);
-        }
-
-        return 0;
-      });
-    }
-
-    // Sort: teachers with most hours first, then random within same count
-    return ticketsCopy.sort((a, b) => {
-      const aHours = teacherHours.get(a.teacherId) || 0;
-      const bHours = teacherHours.get(b.teacherId) || 0;
-      
-      if (bHours !== aHours) {
-        return bHours - aHours;
-      }
-      
-      // Same priority - random order for better distribution
-      return Math.random() - 0.5;
-    });
-  }
-
-  /**
-   * Try to assign a ticket to a valid time slot
-   */
-  private assignTicket(ticket: ScheduleTicket): boolean {
-    // Get available slots for this class
-    const availableSlots = this.getAvailableSlots(ticket);
-
-    if (availableSlots.length === 0) {
-      return false; // No available slots
-    }
-
-    // Pick first available slot (can be improved with better heuristic)
-    const slot = availableSlots[0];
-
-    // Create schedule entry
-    const entry: ScheduleEntry = {
-      id: generateId(),
-      schoolId: this.schoolId,
-      timeSlotId: slot.id,
-      classId: ticket.classId,
-      teacherId: ticket.teacherId,
-      subjectId: ticket.subjectId,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-
-    // Save to internal map
-    const key = `${slot.id}-${ticket.classId}`;
-    this.scheduleEntries.set(key, entry);
-
-    if (this.mode === "block") {
-      this.lastScheduledSlotByAllocation.set(ticket.allocationId, slot);
-    }
-
-    // Mark teacher as busy at this time slot
-    if (!this.teacherSchedule.has(ticket.teacherId)) {
-      this.teacherSchedule.set(ticket.teacherId, new Set());
-    }
-    this.teacherSchedule.get(ticket.teacherId)!.add(slot.id);
-
-    return true;
-  }
-
-  /**
-   * Get available time slots for a ticket
-   * Check constraints:
-   * 1. Slot not already used by this class
-   * 2. Teacher not already teaching at this time
-   * 3. Soft constraint: Prefer different day if same subject already scheduled today
-   */
-  private getAvailableSlots(ticket: ScheduleTicket): TimeSlot[] {
-    const available = this.timeSlots.filter((slot) => {
-      // Constraint 1: Class slot not occupied
-      const classKey = `${slot.id}-${ticket.classId}`;
-      if (this.scheduleEntries.has(classKey)) {
-        return false;
-      }
-
-      // Constraint 2: Teacher not busy at this time
-      const teacherSlots = this.teacherSchedule.get(ticket.teacherId);
-      if (teacherSlots && teacherSlots.has(slot.id)) {
-        return false;
-      }
-
-      return true;
-    });
-
-    // Soft constraint: Check if same subject already taught today in this class
-    const slotsWithScore = available.map((slot) => {
-      let score = 0;
-
-      // Check if same subject already scheduled today for this class
-      const todaySlots = this.timeSlots.filter((s) => s.day === slot.day);
-      const hasSameSubjectToday = todaySlots.some((s) => {
-        const key = `${s.id}-${ticket.classId}`;
-        const entry = this.scheduleEntries.get(key);
-        return entry && entry.subjectId === ticket.subjectId;
-      });
-
-      if (this.mode === "compact") {
-        if (hasSameSubjectToday) {
-          score += 12; // Prefer same subject to stay together
-        }
-      } else if (hasSameSubjectToday) {
-        score -= 10; // Penalize same subject on same day
-      }
-
-      // Prefer earlier slots (morning)
-      score += (12 - slot.slotNumber) * 0.5;
-
-      if (this.mode === "compact") {
-        const sameDayEntries = this.timeSlots
-          .filter((s) => s.day === slot.day)
-          .map((s) => this.scheduleEntries.get(`${s.id}-${ticket.classId}`))
-          .filter((entry): entry is ScheduleEntry => !!entry && entry.subjectId === ticket.subjectId);
-
-        if (sameDayEntries.length > 0) {
-          const nearest = sameDayEntries.reduce((best, entry) => {
-            const entrySlot = this.timeSlots.find((s) => s.id === entry.timeSlotId);
-            if (!entrySlot) return best;
-            const distance = Math.abs(entrySlot.slotNumber - slot.slotNumber);
-            if (best === null || distance < best.distance) {
-              return { distance, slotNumber: entrySlot.slotNumber };
-            }
-            return best;
-          }, null as null | { distance: number; slotNumber: number });
-
-          if (nearest) {
-            score += Math.max(0, 8 - nearest.distance * 2);
-          }
-        }
-      } else if (this.mode === "block") {
-        const lastSlot = this.lastScheduledSlotByAllocation.get(ticket.allocationId);
-        if (lastSlot) {
-          const sameDay = lastSlot.day === slot.day;
-          const gap = Math.abs(lastSlot.slotNumber - slot.slotNumber);
-
-          if (sameDay && gap === 1) {
-            score += 15;
-          } else if (sameDay && gap === 2) {
-            score += 8;
-          } else if (sameDay) {
-            score += 2;
-          }
-        }
-      }
-
-      return { slot, score };
-    });
-
-    // Sort by score (higher is better)
-    slotsWithScore.sort((a, b) => b.score - a.score);
-
-    return slotsWithScore.map((s) => s.slot);
-  }
-
-  /**
-   * Save schedule entries to database
-   */
-  private saveSchedule(): void {
-    // First, clear existing schedule in DB
-    const existingEntries = LocalDB.get<ScheduleEntry>("jadwal_scheduleEntries");
-    const filtered = existingEntries.filter((e) => e.schoolId !== this.schoolId);
-
-    // Add new entries
-    const newEntries = Array.from(this.scheduleEntries.values());
-    LocalDB.set("jadwal_scheduleEntries", [...filtered, ...newEntries]);
-  }
-
-  /**
-   * Build result summary
-   */
-  private buildResult(
-    totalTickets: number,
-    successCount: number,
-    failedTickets: ScheduleTicket[],
-    attempt: number = 1
-  ): ScheduleResult {
-    const teachers = LocalDB.listTeachers(this.schoolId);
-    const subjects = LocalDB.listSubjects(this.schoolId);
-
-    const failedDetails = failedTickets.map((ticket) => {
-      const teacher = teachers.find((t) => t.id === ticket.teacherId);
-      const subject = subjects.find((s) => s.id === ticket.subjectId);
-
-      return {
-        teacherName: teacher ? teacher.name : "Unknown",
-        subjectName: subject ? subject.name : "Unknown",
-        className: ticket.className,
-        remainingHours: ticket.remainingHours,
-      };
-    });
-
-    const successMessage = failedTickets.length === 0
-      ? `✅ Jadwal berhasil dibuat! ${successCount} jam pelajaran terjadwal.`
-      : attempt > 1
-      ? `⚠️ Jadwal terbaik dari ${attempt} percobaan: ${successCount} dari ${totalTickets} jam terjadwal. ${failedTickets.length} jam gagal.`
-      : `⚠️ Jadwal sebagian berhasil: ${successCount} dari ${totalTickets} jam terjadwal. ${failedTickets.length} jam gagal.`;
-
-    return {
-      success: failedTickets.length === 0,
-      message: successMessage,
-      stats: {
-        totalTickets,
-        successfullyScheduled: successCount,
-        failed: failedTickets.length,
-      },
-      failedTickets: failedDetails,
-    };
-  }
+export function saveScheduleEntries(schoolId: string, entries: ScheduleEntry[]): void {
+  const others = LocalDB.get<ScheduleEntry>("jadwal_scheduleEntries").filter(
+    (e) => e.schoolId !== schoolId
+  );
+  LocalDB.set("jadwal_scheduleEntries", [...others, ...entries]);
 }
 
 /**

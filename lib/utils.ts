@@ -259,3 +259,32 @@ export function groupBy<T>(
     return result;
   }, {} as Record<string, T[]>);
 }
+
+/**
+ * Tambah menit ke jam "HH:MM"
+ */
+export function addMinutes(time: string, minutes: number): string {
+  const [h, m] = time.split(":").map(Number);
+  const total = h * 60 + m + minutes;
+  if (total >= 24 * 60) throw new Error("Jam melewati tengah malam. Kurangi durasinya.");
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
+/**
+ * Nomor slot yang perlu jadi baris di jadwal mingguan: jam pelajaran dan kegiatan,
+ * tanpa istirahat biasa.
+ */
+export function getVisibleSlotNumbers(
+  slots: { slotNumber: number; isBreak: boolean; activityLabel?: string }[]
+): number[] {
+  return Array.from(
+    new Set(slots.filter((s) => !s.isBreak || s.activityLabel).map((s) => s.slotNumber))
+  ).sort((a, b) => a - b);
+}
+
+/**
+ * Teks untuk slot bukan jam pelajaran
+ */
+export function getBreakLabel(slot: { activityLabel?: string }): string {
+  return slot.activityLabel || "Istirahat";
+}

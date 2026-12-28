@@ -46,6 +46,8 @@ export interface Teacher {
   code: string; // "01", "02", etc
   name: string;
   title?: string; // "S.Pd", "M.Pd", etc (optional)
+  offSlotIds?: string[]; // slot waktu yang tidak bisa diajar
+  maxHoursPerDay?: number; // batas JP mengajar per hari
   createdAt: number;
   updatedAt: number;
 }
@@ -55,6 +57,17 @@ export interface Subject {
   schoolId: string;
   code: string; // "A1", "B2", "C3"
   name: string;
+  maxHoursPerDay?: number; // batas JP mapel ini per hari di satu kelas
+  roomId?: string; // ruangan khusus yang wajib dipakai
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface Room {
+  id: string;
+  schoolId: string;
+  name: string; // "Lab Komputer", "Lapangan"
+  capacity: number; // jumlah kelas yang bisa memakai bersamaan
   createdAt: number;
   updatedAt: number;
 }
@@ -66,7 +79,8 @@ export interface TimeSlot {
   slotNumber: number;
   startTime: string; // "07:00" (HH:MM format)
   endTime: string; // "07:45"
-  isBreak: boolean;
+  isBreak: boolean; // true = bukan jam pelajaran
+  activityLabel?: string; // "Upacara", "Pembiasaan"; kosong = istirahat biasa
   createdAt: number;
   updatedAt: number;
 }
@@ -90,6 +104,7 @@ export interface ScheduleEntry {
   teacherId?: string; // optional untuk entry khusus
   subjectId?: string; // optional untuk entry khusus
   labelOverride?: string; // "UPACARA BENDERA", "ISTIRAHAT"
+  locked?: boolean; // tidak digeser saat generate ulang
   createdAt: number;
   updatedAt: number;
 }
@@ -164,6 +179,8 @@ export type ClassFormData = Omit<Class, "id" | "createdAt" | "updatedAt">;
 export type TeacherFormData = Omit<Teacher, "id" | "createdAt" | "updatedAt">;
 
 export type SubjectFormData = Omit<Subject, "id" | "createdAt" | "updatedAt">;
+
+export type RoomFormData = Omit<Room, "id" | "createdAt" | "updatedAt">;
 
 export type TimeSlotFormData = Omit<TimeSlot, "id" | "createdAt" | "updatedAt">;
 

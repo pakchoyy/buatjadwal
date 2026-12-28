@@ -5,8 +5,9 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { CalendarRange, FileSpreadsheet, FileText, GraduationCap, Users } from "lucide-react";
+import { CalendarRange, FileSpreadsheet, FileText, GraduationCap, Pencil, Users } from "lucide-react";
 import Button from "@/components/ui/Button";
 import Select from "@/components/ui/Select";
 import DownloadNotification from "@/components/ui/DownloadNotification";
@@ -21,7 +22,7 @@ import {
   exportTeacherScheduleToPdf,
   exportTeacherScheduleToXlsx,
 } from "@/lib/export";
-import { getDayLabel, formatDateTime, formatClassLevel } from "@/lib/utils";
+import { getDayLabel, formatDateTime, formatClassLevel, getBreakLabel, getVisibleSlotNumbers } from "@/lib/utils";
 import PaymentProvider from "@/components/payment/PaymentProvider";
 import { hasUserPaid } from "@/lib/payment-storage";
 import {
@@ -346,9 +347,7 @@ export default function UnifiedSchedulesPage() {
     return scheduleEntries.find((e) => e.timeSlotId === slot.id) || null;
   };
 
-  const allSlotNumbers = Array.from(
-    new Set(timeSlots.filter((s) => !s.isBreak).map((s) => s.slotNumber))
-  ).sort((a, b) => a - b);
+  const allSlotNumbers = getVisibleSlotNumbers(timeSlots);
 
   const activeDays = Array.from(
     new Set(timeSlots.filter((s) => !s.isBreak).map((s) => s.day))
@@ -387,6 +386,13 @@ export default function UnifiedSchedulesPage() {
             
             {/* Regular Export Buttons */}
             <div className="flex flex-wrap justify-center gap-3">
+              <Link
+                href="/board"
+                className="inline-flex items-center gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--input-bg)] px-3 py-1.5 text-sm font-semibold text-[var(--text)] shadow-sm hover:bg-[var(--border)] print:hidden"
+              >
+                <Pencil size={16} />
+                Atur Manual
+              </Link>
               <Button onClick={handleExportPdf} size="sm">
                 <FileText size={16} />
                 Export PDF
@@ -601,6 +607,10 @@ export default function UnifiedSchedulesPage() {
                                 {getTeacherName(entry.teacherId)}
                               </div>
                             </div>
+                          ) : slot.isBreak ? (
+                            <div className="bg-amber-50 border border-amber-200 rounded p-2 font-medium text-amber-800">
+                              {getBreakLabel(slot)}
+                            </div>
                           ) : (
                             <span className="text-gray-400">-</span>
                           )}
@@ -671,7 +681,7 @@ export default function UnifiedSchedulesPage() {
                             ) : slot?.isBreak ? (
                               <div className="bg-amber-50 border border-amber-200 rounded p-2">
                                 <div className="text-amber-800 text-xs font-medium">
-                                  Istirahat
+                                  {getBreakLabel(slot)}
                                 </div>
                               </div>
                             ) : (
@@ -745,7 +755,7 @@ export default function UnifiedSchedulesPage() {
                             ) : slot?.isBreak ? (
                               <div className="bg-amber-50 border border-amber-200 rounded p-2">
                                 <div className="text-amber-800 text-xs font-medium">
-                                  Istirahat
+                                  {getBreakLabel(slot)}
                                 </div>
                               </div>
                             ) : (

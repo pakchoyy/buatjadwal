@@ -7,6 +7,7 @@ import autoTable, { type RowInput } from "jspdf-autotable";
 import * as XLSX from "xlsx";
 import { LocalDB } from "./db";
 import { getAllScheduleEntries } from "./scheduler";
+import { getBreakLabel, getVisibleSlotNumbers } from "./utils";
 import { DAYS, DAY_LABELS, Day, EducationLevel, EDUCATION_LEVEL_LABELS } from "./types";
 
 type SheetRow = Array<string | number | undefined | null>;
@@ -49,8 +50,8 @@ function getSlotTimeLabel(
   slotNumber: number
 ): string {
   const slot = timeSlots
-    .filter((item) => item.slotNumber === slotNumber && !item.isBreak)
-    .sort((a, b) => a.startTime.localeCompare(b.startTime))[0];
+    .filter((item) => item.slotNumber === slotNumber)
+    .sort((a, b) => Number(a.isBreak) - Number(b.isBreak) || a.startTime.localeCompare(b.startTime))[0];
 
   return slot ? `${slot.startTime}-${slot.endTime}` : "-";
 }
@@ -229,18 +230,17 @@ export function exportClassScheduleToPdf(schoolId: string, classId: string): voi
     new Set(timeSlots.filter((slot) => !slot.isBreak).map((slot) => slot.day))
   ).sort((a, b) => DAYS.indexOf(a as Day) - DAYS.indexOf(b as Day)) as Day[];
 
-  const slotNumbers = Array.from(
-    new Set(timeSlots.filter((slot) => !slot.isBreak).map((slot) => slot.slotNumber))
-  ).sort((a, b) => a - b);
+  const slotNumbers = getVisibleSlotNumbers(timeSlots);
 
   const body: RowInput[] = slotNumbers.map((slotNumber) => [
     `Jam ${slotNumber}`,
     getSlotTimeLabel(timeSlots, slotNumber),
     ...activeDays.map((day) => {
       const slot = timeSlots.find(
-        (item) => item.day === day && item.slotNumber === slotNumber && !item.isBreak
+        (item) => item.day === day && item.slotNumber === slotNumber
       );
       if (!slot) return "-";
+      if (slot.isBreak) return getBreakLabel(slot);
 
       const entry = scheduleEntries.find((item) => item.timeSlotId === slot.id);
       if (!entry) return "-";
@@ -280,18 +280,17 @@ export function exportTeacherScheduleToPdf(schoolId: string, teacherId: string):
     new Set(timeSlots.filter((slot) => !slot.isBreak).map((slot) => slot.day))
   ).sort((a, b) => DAYS.indexOf(a as Day) - DAYS.indexOf(b as Day)) as Day[];
 
-  const slotNumbers = Array.from(
-    new Set(timeSlots.filter((slot) => !slot.isBreak).map((slot) => slot.slotNumber))
-  ).sort((a, b) => a - b);
+  const slotNumbers = getVisibleSlotNumbers(timeSlots);
 
   const body: RowInput[] = slotNumbers.map((slotNumber) => [
     `Jam ${slotNumber}`,
     getSlotTimeLabel(timeSlots, slotNumber),
     ...activeDays.map((day) => {
       const slot = timeSlots.find(
-        (item) => item.day === day && item.slotNumber === slotNumber && !item.isBreak
+        (item) => item.day === day && item.slotNumber === slotNumber
       );
       if (!slot) return "-";
+      if (slot.isBreak) return getBreakLabel(slot);
 
       const entry = scheduleEntries.find((item) => item.timeSlotId === slot.id);
       if (!entry) return "-";
@@ -330,7 +329,7 @@ export function exportAllSchedulesToPdf(schoolId: string, day: Day): void {
     `Jam ${slot.slotNumber}`,
     `${slot.startTime}-${slot.endTime}`,
     ...classes.map((cls) => {
-      if (slot.isBreak) return "Istirahat";
+      if (slot.isBreak) return getBreakLabel(slot);
 
       const entry = scheduleEntries.find(
         (item) => item.timeSlotId === slot.id && item.classId === cls.id
@@ -372,9 +371,7 @@ export function exportClassScheduleToXlsx(schoolId: string, classId: string): vo
     new Set(timeSlots.filter((slot) => !slot.isBreak).map((slot) => slot.day))
   ).sort((a, b) => DAYS.indexOf(a as Day) - DAYS.indexOf(b as Day)) as Day[];
 
-  const slotNumbers = Array.from(
-    new Set(timeSlots.filter((slot) => !slot.isBreak).map((slot) => slot.slotNumber))
-  ).sort((a, b) => a - b);
+  const slotNumbers = getVisibleSlotNumbers(timeSlots);
 
   const headerRow: SheetRow = ["Jam", ...activeDays.map((day) => DAY_LABELS[day])];
   const rows: SheetRow[] = buildMetaRows(
@@ -392,9 +389,10 @@ export function exportClassScheduleToXlsx(schoolId: string, classId: string): vo
       `Jam ${slotNumber}`,
       ...activeDays.map((day) => {
         const slot = timeSlots.find(
-          (item) => item.day === day && item.slotNumber === slotNumber && !item.isBreak
+          (item) => item.day === day && item.slotNumber === slotNumber
         );
         if (!slot) return "";
+        if (slot.isBreak) return getBreakLabel(slot);
 
         const entry = scheduleEntries.find((item) => item.timeSlotId === slot.id);
         if (!entry) return "-";
@@ -432,9 +430,7 @@ export function exportTeacherScheduleToXlsx(schoolId: string, teacherId: string)
     new Set(timeSlots.filter((slot) => !slot.isBreak).map((slot) => slot.day))
   ).sort((a, b) => DAYS.indexOf(a as Day) - DAYS.indexOf(b as Day)) as Day[];
 
-  const slotNumbers = Array.from(
-    new Set(timeSlots.filter((slot) => !slot.isBreak).map((slot) => slot.slotNumber))
-  ).sort((a, b) => a - b);
+  const slotNumbers = getVisibleSlotNumbers(timeSlots);
 
   const headerRow: SheetRow = ["Jam", ...activeDays.map((day) => DAY_LABELS[day])];
   const rows: SheetRow[] = buildMetaRows(
@@ -452,9 +448,10 @@ export function exportTeacherScheduleToXlsx(schoolId: string, teacherId: string)
       `Jam ${slotNumber}`,
       ...activeDays.map((day) => {
         const slot = timeSlots.find(
-          (item) => item.day === day && item.slotNumber === slotNumber && !item.isBreak
+          (item) => item.day === day && item.slotNumber === slotNumber
         );
         if (!slot) return "";
+        if (slot.isBreak) return getBreakLabel(slot);
 
         const entry = scheduleEntries.find((item) => item.timeSlotId === slot.id);
         if (!entry) return "-";
@@ -503,7 +500,7 @@ export function exportAllSchedulesToXlsx(schoolId: string, day: Day): void {
       `Jam ${slot.slotNumber}`,
       `${slot.startTime}-${slot.endTime}`,
       ...classes.map((cls) => {
-        if (slot.isBreak) return "Istirahat";
+        if (slot.isBreak) return getBreakLabel(slot);
 
         const entry = scheduleEntries.find(
           (item) => item.timeSlotId === slot.id && item.classId === cls.id
@@ -564,7 +561,7 @@ export function exportAllSchedulesToXlsxMultiSheet(schoolId: string): void {
         `Jam ${slot.slotNumber}`,
         `${slot.startTime}-${slot.endTime}`,
         ...classes.map((cls) => {
-          if (slot.isBreak) return "Istirahat";
+          if (slot.isBreak) return getBreakLabel(slot);
 
           const entry = scheduleEntries.find(
             (item) => item.timeSlotId === slot.id && item.classId === cls.id
