@@ -21,8 +21,18 @@ import {
   AlertState, 
   TeachingAllocationFormData 
 } from "@/lib/types";
+import { sessionPatterns } from "@/lib/utils";
 import { downloadTemplate, parseExcelFile } from "@/lib/spreadsheet-import";
 import { Analytics } from "@/lib/analytics";
+
+/** Pilihan pola yang wajar: paling banyak 6 pertemuan, ditambah pola yang sedang dipakai. */
+function patternOptions({ hoursPerWeek, sessionPattern }: TeachingAllocationFormData): string[] {
+  const patterns = sessionPatterns(hoursPerWeek)
+    .filter((p) => p.length <= 6)
+    .map((p) => p.join("+"));
+  const current = sessionPattern?.join("+");
+  return current && !patterns.includes(current) ? [current, ...patterns] : patterns;
+}
 
 export default function TeachingAllocationsPage() {
   const [allocations, setAllocations] = useState<TeachingAllocation[]>([]);
@@ -88,11 +98,11 @@ export default function TeachingAllocationsPage() {
   const handleDownloadTemplate = () => {
     downloadTemplate(
       "Template_Import_Alokasi_Mengajar.xlsx",
-      ["Kode Guru", "Kode Mapel", "Nama Kelas", "Jam/Minggu"],
+      ["Kode Guru", "Kode Mapel", "Nama Kelas", "Jam/Minggu", "Pola Sesi", "Gabung Dengan"],
       [
-        ["GURU01", "MTK", "1A", "4"],
-        ["GURU01", "BIN", "1A", "3"],
-        ["GURU02", "MTK", "1B", "4"],
+        ["GURU01", "MTK", "1A", "4", "2+2", ""],
+        ["GURU01", "BIN", "1A", "3", "", "1B, 1C"],
+        ["GURU02", "MTK", "1B", "4", "", ""],
       ]
     );
   };
@@ -155,6 +165,18 @@ export default function TeachingAllocationsPage() {
           continue;
         }
 
+        const pola = (row["pola sesi"] || "").replace(/\s/g, "");
+        if (pola && !/^\d+(\+\d+)*$/.test(pola)) {
+          errors.push({ row: i + 2, message: `Pola sesi "${pola}" tidak valid, contoh: 2+2` });
+          continue;
+        }
+        const jointNames = (row["gabung dengan"] || "").split(",").map((n) => n.trim()).filter(Boolean);
+        const unknown = jointNames.find((n) => !classesList.some((c) => c.name === n));
+        if (unknown) {
+          errors.push({ row: i + 2, message: `Kelas gabungan "${unknown}" tidak ditemukan` });
+          continue;
+        }
+
         try {
           LocalDB.createTeachingAllocation({
             schoolId: school.id,
@@ -162,6 +184,10 @@ export default function TeachingAllocationsPage() {
             subjectId: subject.id,
             classId: cls.id,
             hoursPerWeek,
+            sessionPattern: pola ? pola.split("+").map(Number) : undefined,
+            jointClassIds: classesList
+              .filter((c) => c.id !== cls.id && jointNames.includes(c.name))
+              .map((c) => c.id),
           });
           imported++;
         } catch (err) {
@@ -213,6 +239,8 @@ export default function TeachingAllocationsPage() {
       subjectId: allocation.subjectId,
       classId: allocation.classId,
       hoursPerWeek: allocation.hoursPerWeek,
+      jointClassIds: allocation.jointClassIds,
+      sessionPattern: allocation.sessionPattern,
     });
     setIsModalOpen(true);
   };
@@ -365,10 +393,13 @@ export default function TeachingAllocationsPage() {
                         {getSubjectName(allocation.subjectId)}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
-                        {getClassName(allocation.classId)}
+                        {[allocation.classId, ...(allocation.jointClassIds || [])]
+                          .map(getClassName)
+                          .join(" + ")}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
                         {allocation.hoursPerWeek} jam
+                        {allocation.sessionPattern && ` (${allocation.sessionPattern.join("+")})`}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                         <div className="flex items-center justify-end gap-2">
@@ -440,7 +471,13 @@ export default function TeachingAllocationsPage() {
           <Select
             label="Kelas"
             value={formData.classId}
-            onChange={(e) => setFormData({ ...formData, classId: e.target.value })}
+            onChange={(e) =>
+              setFormData({
+                ...formData,
+                classId: e.target.value,
+                jointClassIds: formData.jointClassIds?.filter((id) => id !== e.target.value),
+              })
+            }
             options={classes.map((c) => ({
               value: c.id,
               label: c.name,
@@ -453,11 +490,74 @@ export default function TeachingAllocationsPage() {
             label="Jumlah Jam per Minggu"
             type="number"
             value={String(formData.hoursPerWeek)}
-            onChange={(e) => setFormData({ ...formData, hoursPerWeek: Number(e.target.value) })}
+            onChange={(e) =>
+              setFormData({
+                ...formData,
+                hoursPerWeek: Number(e.target.value),
+                sessionPattern: undefined,
+              })
+            }
             required
             min="1"
             max="20"
           />
+
+          {formData.hoursPerWeek >= 2 && formData.hoursPerWeek <= 20 && (
+            <Select
+              label="Pola Sesi"
+              value={formData.sessionPattern?.join("+") || ""}
+              onChange={(e) =>
+                setFormData({
+                  ...formData,
+                  sessionPattern: e.target.value ? e.target.value.split("+").map(Number) : undefined,
+                })
+              }
+              options={[
+                { value: "", label: "Otomatis, ikut mode generate" },
+                ...patternOptions(formData).map((p) => ({ value: p, label: p })),
+              ]}
+              helperText="Contoh: 2+2 berarti dua kali pertemuan, masing-masing 2 JP."
+            />
+          )}
+
+          {formData.classId && classes.length > 1 && (
+            <details open={!!formData.jointClassIds?.length}>
+              <summary className="cursor-pointer text-sm font-medium text-gray-700">
+                Kelas gabungan ({formData.jointClassIds?.length || 0} kelas lain)
+              </summary>
+              <p className="mt-1 text-sm text-gray-500">
+                Kelas yang dicentang belajar bersama di jam yang sama dengan guru ini.
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {classes
+                  .filter((c) => c.id !== formData.classId)
+                  .map((c) => {
+                    const joint = formData.jointClassIds || [];
+                    return (
+                      <label
+                        key={c.id}
+                        className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border border-gray-300 px-3 text-sm text-gray-700"
+                      >
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 accent-teal-600"
+                          checked={joint.includes(c.id)}
+                          onChange={() =>
+                            setFormData({
+                              ...formData,
+                              jointClassIds: joint.includes(c.id)
+                                ? joint.filter((id) => id !== c.id)
+                                : [...joint, c.id],
+                            })
+                          }
+                        />
+                        {c.name}
+                      </label>
+                    );
+                  })}
+              </div>
+            </details>
+          )}
 
           <div className="flex justify-end space-x-3 pt-4">
             <Button

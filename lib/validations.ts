@@ -128,7 +128,7 @@ export function checkClassDependencies(
   schedules: any[]
 ): DependencyCheck {
   const allocationCount = allocations.filter(
-    (a) => a.classId === classId
+    (a) => a.classId === classId || a.jointClassIds?.includes(classId)
   ).length;
   const scheduleCount = schedules.filter((s) => s.classId === classId).length;
 
@@ -401,7 +401,7 @@ export function validateTeachingAllocationUnique(
   schoolId: string,
   teacherId: string,
   subjectId: string,
-  classId: string,
+  classIds: string[],
   allAllocations: any[],
   excludeId?: string
 ): ValidationResult {
@@ -410,7 +410,7 @@ export function validateTeachingAllocationUnique(
       a.schoolId === schoolId &&
       a.teacherId === teacherId &&
       a.subjectId === subjectId &&
-      a.classId === classId &&
+      [a.classId, ...(a.jointClassIds || [])].some((id) => classIds.includes(id)) &&
       a.id !== excludeId
   );
 
@@ -446,6 +446,15 @@ export function validateTeachingAllocationForm(data: any): ValidationResult {
       valid: false,
       message: "Jumlah jam per minggu wajib diisi dan harus > 0",
     };
+  }
+  if (data.sessionPattern?.length) {
+    const total = data.sessionPattern.reduce((n: number, p: number) => n + p, 0);
+    if (total !== data.hoursPerWeek || data.sessionPattern.some((p: number) => !(p >= 1))) {
+      return {
+        valid: false,
+        message: `Pola sesi ${data.sessionPattern.join("+")} harus berjumlah ${data.hoursPerWeek} JP`,
+      };
+    }
   }
 
   return { valid: true };

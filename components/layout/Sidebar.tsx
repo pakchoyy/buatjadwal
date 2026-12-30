@@ -16,7 +16,9 @@ import {
   GraduationCap,
   Home,
   Info,
+  ListChecks,
   Mail,
+  Move,
   Users,
   Zap,
   type LucideIcon,
@@ -36,7 +38,9 @@ const navItems: NavItem[] = [
   { href: "/subjects", label: "Mata Pelajaran", icon: BookOpen },
   { href: "/time-slots", label: "Slot Waktu", icon: Clock },
   { href: "/teaching-allocations", label: "Alokasi Mengajar", icon: ClipboardList },
+  { href: "/rules", label: "Aturan Jadwal", icon: ListChecks },
   { href: "/generate", label: "Generate Jadwal", icon: Zap },
+  { href: "/board", label: "Atur Manual", icon: Move },
   { href: "/schedules", label: "Lihat Jadwal", icon: CalendarDays },
 ];
 

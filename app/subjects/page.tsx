@@ -5,14 +5,16 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { BookOpen, Download, Pencil, Plus, Trash2, Upload } from "lucide-react";
+import { BookOpen, DoorOpen, Download, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import Input from "@/components/ui/Input";
 import Alert from "@/components/ui/Alert";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import RoomManager from "@/components/subjects/RoomManager";
+import Select from "@/components/ui/Select";
 import { LocalDB } from "@/lib/db";
-import { Subject, AlertState, SubjectFormData } from "@/lib/types";
+import { Room, Subject, AlertState, SubjectFormData } from "@/lib/types";
 import { filterBySearch } from "@/lib/utils";
 import { downloadTemplate, parseExcelFile } from "@/lib/spreadsheet-import";
 import { getSubjectTemplateByLevel } from "@/lib/template-data";
@@ -21,6 +23,9 @@ import { Analytics } from "@/lib/analytics";
 export default function SubjectsPage() {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [filteredSubjects, setFilteredSubjects] = useState<Subject[]>([]);
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [schoolId, setSchoolId] = useState("");
+  const [isRoomsOpen, setIsRoomsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
@@ -61,6 +66,8 @@ export default function SubjectsPage() {
     if (school) {
       const data = LocalDB.listSubjects(school.id);
       setSubjects(data);
+      setRooms(LocalDB.listRooms(school.id));
+      setSchoolId(school.id);
     }
   };
 
@@ -154,6 +161,10 @@ export default function SubjectsPage() {
       schoolId: subject.schoolId,
       code: subject.code,
       name: subject.name,
+      maxHoursPerDay: subject.maxHoursPerDay,
+      roomId: subject.roomId,
+      spaceDays: subject.spaceDays,
+      keepWhole: subject.keepWhole,
     });
     setIsModalOpen(true);
   };
@@ -230,6 +241,21 @@ export default function SubjectsPage() {
               <Plus size={16} />
               Tambah Mata Pelajaran
             </Button>
+            <Button
+              variant="secondary"
+              onClick={() =>
+                schoolId
+                  ? setIsRoomsOpen(true)
+                  : setAlert({
+                      show: true,
+                      type: "error",
+                      message: "Silakan buat data sekolah terlebih dahulu",
+                    })
+              }
+            >
+              <DoorOpen size={16} />
+              Ruangan
+            </Button>
             <Button variant="secondary" onClick={handleDownloadTemplate}>
               <Download size={16} />
               <span className="hidden sm:inline">Download Template</span>
@@ -295,6 +321,9 @@ export default function SubjectsPage() {
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                     Nama Mata Pelajaran
                   </th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    Batasan
+                  </th>
                   <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
                     Aksi
                   </th>
@@ -311,6 +340,16 @@ export default function SubjectsPage() {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
                       {subject.name}
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                      {[
+                        subject.maxHoursPerDay && `maks ${subject.maxHoursPerDay} JP/hari`,
+                        rooms.find((r) => r.id === subject.roomId)?.name,
+                        subject.spaceDays && "jeda hari",
+                        subject.keepWhole && "tidak terpotong",
+                      ]
+                        .filter(Boolean)
+                        .join(", ") || "-"}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                       <div className="flex items-center justify-end gap-2">
@@ -367,6 +406,49 @@ export default function SubjectsPage() {
             placeholder="Contoh: Matematika, Bahasa Indonesia"
           />
 
+          <Input
+            label="Maksimal JP per Hari di Satu Kelas"
+            type="number"
+            min="1"
+            value={formData.maxHoursPerDay ?? ""}
+            onChange={(e) =>
+              setFormData({ ...formData, maxHoursPerDay: Number(e.target.value) || undefined })
+            }
+            placeholder="Kosongkan untuk otomatis (2-3 JP)"
+          />
+
+          <Select
+            label="Ruangan Khusus"
+            value={formData.roomId || ""}
+            onChange={(e) => setFormData({ ...formData, roomId: e.target.value || undefined })}
+            options={[
+              { value: "", label: "Tidak perlu" },
+              ...rooms.map((r) => ({ value: r.id, label: r.name })),
+            ]}
+            helperText={rooms.length === 0 ? "Buat ruangannya dulu lewat tombol Ruangan." : undefined}
+          />
+
+          <div>
+            <label className="flex min-h-11 items-center gap-2 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-teal-600"
+                checked={!!formData.spaceDays}
+                onChange={(e) => setFormData({ ...formData, spaceDays: e.target.checked || undefined })}
+              />
+              Beri jeda minimal satu hari antar sesi
+            </label>
+            <label className="flex min-h-11 items-center gap-2 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-teal-600"
+                checked={!!formData.keepWhole}
+                onChange={(e) => setFormData({ ...formData, keepWhole: e.target.checked || undefined })}
+              />
+              Sesi tidak boleh terpotong istirahat
+            </label>
+          </div>
+
           <div className="flex justify-end space-x-3 pt-4">
             <Button
               type="button"
@@ -381,6 +463,15 @@ export default function SubjectsPage() {
           </div>
         </form>
       </Modal>
+
+      {isRoomsOpen && (
+        <RoomManager
+          schoolId={schoolId}
+          rooms={rooms}
+          onChange={loadSubjects}
+          onClose={() => setIsRoomsOpen(false)}
+        />
+      )}
 
       {/* Delete Confirmation */}
       <ConfirmDialog

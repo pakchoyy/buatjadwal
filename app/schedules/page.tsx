@@ -5,8 +5,9 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { CalendarRange, FileSpreadsheet, FileText, GraduationCap, Users } from "lucide-react";
+import { CalendarRange, FileSpreadsheet, FileText, GraduationCap, Pencil, Users } from "lucide-react";
 import Button from "@/components/ui/Button";
 import Select from "@/components/ui/Select";
 import DownloadNotification from "@/components/ui/DownloadNotification";
@@ -21,7 +22,7 @@ import {
   exportTeacherScheduleToPdf,
   exportTeacherScheduleToXlsx,
 } from "@/lib/export";
-import { getDayLabel, formatDateTime, formatClassLevel } from "@/lib/utils";
+import { getDayLabel, formatDateTime, formatClassLevel, getBreakLabel, getVisibleSlotNumbers, joinClassNames } from "@/lib/utils";
 import PaymentProvider from "@/components/payment/PaymentProvider";
 import { hasUserPaid } from "@/lib/payment-storage";
 import {
@@ -37,12 +38,13 @@ import {
   Teacher,
   Subject,
   School,
+  Room,
   DAYS,
   DAY_LABELS,
   Day,
 } from "@/lib/types";
 
-type ViewMode = "all" | "teacher" | "class";
+type ViewMode = "all" | "teacher" | "class" | "room";
 
 export default function UnifiedSchedulesPage() {
   const [viewMode, setViewMode] = useState<ViewMode>("all");
@@ -55,6 +57,8 @@ export default function UnifiedSchedulesPage() {
   const [classes, setClasses] = useState<Class[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [selectedRoomId, setSelectedRoomId] = useState("");
   const [school, setSchool] = useState<School | null>(null);
   
   const [showPaymentModal, setShowPaymentModal] = useState(false);
@@ -72,7 +76,7 @@ export default function UnifiedSchedulesPage() {
   useEffect(() => {
     loadSchedule();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, selectedDay, selectedTeacherId, selectedClassId]);
+  }, [viewMode, selectedDay, selectedTeacherId, selectedClassId, selectedRoomId]);
 
   useEffect(() => {
     const handleBeforePrint = () => {
@@ -110,6 +114,9 @@ export default function UnifiedSchedulesPage() {
     setTeachers(teachersList);
     setTimeSlots(LocalDB.listTimeSlots(school.id));
     setSubjects(LocalDB.listSubjects(school.id));
+    const roomList = LocalDB.listRooms(school.id);
+    setRooms(roomList);
+    setSelectedRoomId(roomList[0]?.id || "");
 
     // Auto-select first teacher/class
     if (teachersList.length > 0) {
@@ -130,6 +137,11 @@ export default function UnifiedSchedulesPage() {
       setScheduleEntries(getScheduleByTeacher(school.id, selectedTeacherId));
     } else if (viewMode === "class" && selectedClassId) {
       setScheduleEntries(getScheduleByClass(school.id, selectedClassId));
+    } else if (viewMode === "room") {
+      const users = LocalDB.listSubjects(school.id).filter((s) => s.roomId === selectedRoomId);
+      setScheduleEntries(
+        getAllScheduleEntries(school.id).filter((e) => users.some((s) => s.id === e.subjectId))
+      );
     }
   };
 
@@ -346,18 +358,11 @@ export default function UnifiedSchedulesPage() {
     return scheduleEntries.find((e) => e.timeSlotId === slot.id) || null;
   };
 
-  const allSlotNumbers = Array.from(
-    new Set(timeSlots.filter((s) => !s.isBreak).map((s) => s.slotNumber))
-  ).sort((a, b) => a - b);
+  const allSlotNumbers = getVisibleSlotNumbers(timeSlots);
 
   const activeDays = Array.from(
     new Set(timeSlots.filter((s) => !s.isBreak).map((s) => s.day))
   ).sort((a, b) => DAYS.indexOf(a as Day) - DAYS.indexOf(b as Day)) as Day[];
-
-  const getClassName = (classId: string) => {
-    const cls = classes.find((c) => c.id === classId);
-    return cls ? cls.name : "-";
-  };
 
   return (
     <>
@@ -387,14 +392,29 @@ export default function UnifiedSchedulesPage() {
             
             {/* Regular Export Buttons */}
             <div className="flex flex-wrap justify-center gap-3">
-              <Button onClick={handleExportPdf} size="sm">
-                <FileText size={16} />
-                Export PDF
-              </Button>
-              <Button variant="success" onClick={handleExportExcel} size="sm">
-                <FileSpreadsheet size={16} />
-                Export Excel
-              </Button>
+              <Link
+                href="/board"
+                className="inline-flex items-center gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--input-bg)] px-3 py-1.5 text-sm font-semibold text-[var(--text)] shadow-sm hover:bg-[var(--border)] print:hidden"
+              >
+                <Pencil size={16} />
+                Atur Manual
+              </Link>
+              {viewMode === "room" ? (
+                <Button onClick={() => window.print()} size="sm" className="print:hidden">
+                  Cetak
+                </Button>
+              ) : (
+                <>
+                  <Button onClick={handleExportPdf} size="sm">
+                    <FileText size={16} />
+                    Export PDF
+                  </Button>
+                  <Button variant="success" onClick={handleExportExcel} size="sm">
+                    <FileSpreadsheet size={16} />
+                    Export Excel
+                  </Button>
+                </>
+              )}
             </div>
           </div>
 
@@ -468,7 +488,27 @@ export default function UnifiedSchedulesPage() {
         </div>
 
         {/* Filters */}
+        {rooms.length > 0 && viewMode !== "room" && (
+          <p className="mb-4 text-center text-sm print:hidden">
+            <button
+              onClick={() => setViewMode("room")}
+              className="min-h-11 font-semibold text-teal-700 underline"
+            >
+              Lihat pemakaian ruangan
+            </button>
+          </p>
+        )}
         <div className="mb-6 flex flex-wrap justify-center gap-4">
+          {viewMode === "room" && (
+            <div className="w-full max-w-xs">
+              <Select
+                label="Pilih Ruangan"
+                value={selectedRoomId}
+                onChange={(e) => setSelectedRoomId(e.target.value)}
+                options={rooms.map((r) => ({ value: r.id, label: r.name }))}
+              />
+            </div>
+          )}
           {viewMode === "all" && (
             <div className="w-full max-w-xs">
               <Select
@@ -513,6 +553,14 @@ export default function UnifiedSchedulesPage() {
         </div>
 
         {/* Print Headers (hidden on screen) */}
+        {viewMode === "room" && (
+          <div className="mb-4 hidden text-center print:block">
+            <h1 className="text-xl font-bold text-gray-900">
+              Pemakaian {rooms.find((r) => r.id === selectedRoomId)?.name}
+            </h1>
+            <p className="text-sm text-gray-700">{school?.name || "-"}</p>
+          </div>
+        )}
         {viewMode === "all" && (
           <div className="hidden print:block mb-4 text-center">
             <div className="print-header">
@@ -601,6 +649,10 @@ export default function UnifiedSchedulesPage() {
                                 {getTeacherName(entry.teacherId)}
                               </div>
                             </div>
+                          ) : slot.isBreak ? (
+                            <div className="bg-amber-50 border border-amber-200 rounded p-2 font-medium text-amber-800">
+                              {getBreakLabel(slot)}
+                            </div>
                           ) : (
                             <span className="text-gray-400">-</span>
                           )}
@@ -660,7 +712,7 @@ export default function UnifiedSchedulesPage() {
                                   {getSubjectName(entry.subjectId)}
                                 </div>
                                 <div className="text-blue-600 mt-1">
-                                  Kelas {getClassName(entry.classId)}
+                                  Kelas {joinClassNames(classes, scheduleEntries.filter((e) => e.timeSlotId === slot?.id))}
                                 </div>
                                 {slot && (
                                   <div className="text-blue-500 text-xs mt-1">
@@ -671,7 +723,7 @@ export default function UnifiedSchedulesPage() {
                             ) : slot?.isBreak ? (
                               <div className="bg-amber-50 border border-amber-200 rounded p-2">
                                 <div className="text-amber-800 text-xs font-medium">
-                                  Istirahat
+                                  {getBreakLabel(slot)}
                                 </div>
                               </div>
                             ) : (
@@ -686,6 +738,52 @@ export default function UnifiedSchedulesPage() {
               </table>
             </div>
           )
+        )}
+
+        {viewMode === "room" && (
+          <div className="print-area bg-white rounded-lg shadow-sm overflow-x-auto">
+            <table className="schedule-table schedule-table-portrait min-w-full divide-y divide-gray-200">
+              <thead className="bg-gray-50">
+                <tr>
+                  <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Jam</th>
+                  {activeDays.map((day) => (
+                    <th key={day} className="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase">
+                      {DAY_LABELS[day]}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200">
+                {allSlotNumbers.map((slotNum) => (
+                  <tr key={slotNum}>
+                    <td className="px-4 py-3 whitespace-nowrap text-sm font-medium text-gray-900">Jam {slotNum}</td>
+                    {activeDays.map((day) => {
+                      const slot = timeSlots.find((s) => s.day === day && s.slotNumber === slotNum);
+                      const users = scheduleEntries.filter((e) => e.timeSlotId === slot?.id);
+                      const sessions = Array.from(new Set(users.map((e) => `${e.subjectId}|${e.teacherId}`)));
+                      return (
+                        <td key={day} className="px-2 py-2 text-xs text-center border-l border-gray-200">
+                          {slot?.isBreak
+                            ? getBreakLabel(slot)
+                            : sessions.map((key) => {
+                                const members = users.filter((e) => `${e.subjectId}|${e.teacherId}` === key);
+                                return (
+                                  <div key={key} className="mb-1 rounded border border-teal-200 bg-teal-50 p-2 text-teal-900">
+                                    <div className="font-semibold">Kelas {joinClassNames(classes, members)}</div>
+                                    <div>{getSubjectName(members[0].subjectId)}</div>
+                                    <div>{getTeacherName(members[0].teacherId)}</div>
+                                  </div>
+                                );
+                              })}
+                          {!slot?.isBreak && sessions.length === 0 && <span className="text-gray-400">-</span>}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
 
         {viewMode === "class" && selectedClass && (
@@ -745,7 +843,7 @@ export default function UnifiedSchedulesPage() {
                             ) : slot?.isBreak ? (
                               <div className="bg-amber-50 border border-amber-200 rounded p-2">
                                 <div className="text-amber-800 text-xs font-medium">
-                                  Istirahat
+                                  {getBreakLabel(slot)}
                                 </div>
                               </div>
                             ) : (
@@ -776,7 +874,7 @@ export default function UnifiedSchedulesPage() {
           <div className="mt-4 text-sm text-gray-500 print:hidden">
             <div className="inline-flex items-center gap-2 rounded-full bg-gray-100 px-4 py-2 text-sm text-gray-600">
               <Users size={16} />
-              Total jam mengajar: {scheduleEntries.length} jam
+              Total jam mengajar: {new Set(scheduleEntries.map((e) => e.timeSlotId)).size} jam
             </div>
           </div>
         )}

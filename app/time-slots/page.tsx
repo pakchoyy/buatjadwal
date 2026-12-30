@@ -5,22 +5,26 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { Clock, Download, Pencil, Plus, Trash2, Upload } from "lucide-react";
+import { Clock, Download, Pencil, Plus, Sunrise, Trash2, Upload, Wand2 } from "lucide-react";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
 import Input from "@/components/ui/Input";
 import Select from "@/components/ui/Select";
 import Alert from "@/components/ui/Alert";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import SlotGeneratorModal from "@/components/time-slots/SlotGeneratorModal";
+import MorningActivityModal from "@/components/time-slots/MorningActivityModal";
 import { LocalDB } from "@/lib/db";
-import { TimeSlot, AlertState, TimeSlotFormData, DAYS, DAY_LABELS, Day } from "@/lib/types";
-import { getDayLabel, formatTimeRange } from "@/lib/utils";
+import { TimeSlot, AlertState, TimeSlotFormData, DAYS, DAY_LABELS, Day, SchoolLevel } from "@/lib/types";
+import { getBreakLabel, getDayLabel, formatTimeRange } from "@/lib/utils";
 import { downloadTemplate, parseExcelFile } from "@/lib/spreadsheet-import";
 import { Analytics } from "@/lib/analytics";
 
 export default function TimeSlotsPage() {
   const [timeSlots, setTimeSlots] = useState<TimeSlot[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [generatorLevel, setGeneratorLevel] = useState<SchoolLevel | null>(null);
+  const [isActivityOpen, setIsActivityOpen] = useState(false);
   const [editingSlot, setEditingSlot] = useState<TimeSlot | null>(null);
   const [formData, setFormData] = useState<TimeSlotFormData>({
     schoolId: "",
@@ -70,11 +74,11 @@ export default function TimeSlotsPage() {
   const handleDownloadTemplate = () => {
     downloadTemplate(
       "Template_Import_Slot_Waktu.xlsx",
-      ["Hari", "Slot", "Mulai", "Selesai", "Istirahat"],
+      ["Hari", "Slot", "Mulai", "Selesai", "Istirahat", "Kegiatan"],
       [
-        ["Senin", "1", "07:00", "07:45", "Tidak"],
-        ["Senin", "2", "07:45", "08:30", "Tidak"],
-        ["Senin", "3", "08:30", "08:45", "Ya"],
+        ["Senin", "1", "07:00", "07:45", "Tidak", "Upacara"],
+        ["Senin", "2", "07:45", "08:30", "Tidak", ""],
+        ["Senin", "3", "08:30", "08:45", "Ya", ""],
       ]
     );
   };
@@ -126,10 +130,12 @@ export default function TimeSlotsPage() {
           continue;
         }
 
-        const isBreak = istirahat === "ya" || istirahat === "1" || istirahat === "true";
+        const activityLabel = (row["kegiatan"] || "").trim() || undefined;
+        const isBreak =
+          !!activityLabel || istirahat === "ya" || istirahat === "1" || istirahat === "true";
 
         try {
-          LocalDB.createTimeSlot({ schoolId: school.id, day, slotNumber, startTime: mulai, endTime: selesai, isBreak });
+          LocalDB.createTimeSlot({ schoolId: school.id, day, slotNumber, startTime: mulai, endTime: selesai, isBreak, activityLabel });
           imported++;
         } catch (err) {
           errors.push({ row: i + 2, message: err instanceof Error ? err.message : "Error" });
@@ -182,6 +188,7 @@ export default function TimeSlotsPage() {
       startTime: slot.startTime,
       endTime: slot.endTime,
       isBreak: slot.isBreak,
+      activityLabel: slot.activityLabel,
     });
     setIsModalOpen(true);
   };
@@ -258,6 +265,27 @@ export default function TimeSlotsPage() {
             <Plus size={16} />
             Tambah Slot
           </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              const school = LocalDB.getSchool();
+              if (school) return setGeneratorLevel(school.level || "smp");
+              setAlert({
+                show: true,
+                type: "error",
+                message: "Silakan buat data sekolah terlebih dahulu",
+              });
+            }}
+          >
+            <Wand2 size={16} />
+            Buat Otomatis
+          </Button>
+          {timeSlots.length > 0 && (
+            <Button variant="secondary" onClick={() => setIsActivityOpen(true)}>
+              <Sunrise size={16} />
+              Pembiasaan Pagi
+            </Button>
+          )}
           <Button variant="secondary" onClick={handleDownloadTemplate}>
             <Download size={16} />
             <span className="hidden sm:inline">Download Template</span>
@@ -314,7 +342,7 @@ export default function TimeSlotsPage() {
                       Waktu
                     </th>
                     <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                      Istirahat?
+                      Jenis
                     </th>
                     <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
                       Aksi
@@ -339,10 +367,10 @@ export default function TimeSlotsPage() {
                       <td className="px-6 py-4 whitespace-nowrap text-sm">
                         {slot.isBreak ? (
                           <span className="px-2 py-1 text-xs font-medium rounded-full bg-yellow-100 text-yellow-800">
-                            Ya
+                            {getBreakLabel(slot)}
                           </span>
                         ) : (
-                          <span className="text-gray-500">Tidak</span>
+                          <span className="text-gray-500">Pelajaran</span>
                         )}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
@@ -426,18 +454,34 @@ export default function TimeSlotsPage() {
             />
           </div>
 
-          <div className="flex items-center">
-            <input
-              type="checkbox"
-              id="isBreak"
-              checked={formData.isBreak}
-              onChange={(e) => setFormData({ ...formData, isBreak: e.target.checked })}
-              className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+          <Select
+            label="Jenis Slot"
+            value={
+              !formData.isBreak ? "lesson" : formData.activityLabel === undefined ? "break" : "activity"
+            }
+            onChange={(e) =>
+              setFormData({
+                ...formData,
+                isBreak: e.target.value !== "lesson",
+                activityLabel: e.target.value === "activity" ? "" : undefined,
+              })
+            }
+            options={[
+              { value: "lesson", label: "Jam pelajaran" },
+              { value: "break", label: "Istirahat" },
+              { value: "activity", label: "Kegiatan (upacara, pembiasaan, dll.)" },
+            ]}
+          />
+
+          {formData.activityLabel !== undefined && (
+            <Input
+              label="Nama Kegiatan"
+              value={formData.activityLabel}
+              onChange={(e) => setFormData({ ...formData, activityLabel: e.target.value })}
+              required
+              placeholder="Contoh: Upacara, 7KAIH, Pramuka"
             />
-            <label htmlFor="isBreak" className="ml-2 text-sm text-gray-700">
-              Slot istirahat (tidak digunakan untuk pelajaran)
-            </label>
-          </div>
+          )}
 
           <div className="flex justify-end space-x-3 pt-4">
             <Button
@@ -453,6 +497,41 @@ export default function TimeSlotsPage() {
           </div>
         </form>
       </Modal>
+
+      {generatorLevel && (
+        <SlotGeneratorModal
+          level={generatorLevel}
+          hasSlots={timeSlots.length > 0}
+          onClose={() => setGeneratorLevel(null)}
+          onSubmit={(slots) => {
+            const school = LocalDB.getSchool();
+            if (!school) return;
+            LocalDB.replaceDaySlots(school.id, slots);
+            setGeneratorLevel(null);
+            loadTimeSlots();
+            setAlert({ show: true, type: "success", message: `${slots.length} slot waktu dibuat.` });
+          }}
+        />
+      )}
+
+      {isActivityOpen && (
+        <MorningActivityModal
+          days={DAYS.filter((day) => timeSlots.some((s) => s.day === day))}
+          onClose={() => setIsActivityOpen(false)}
+          onSubmit={(days, label, minutes) => {
+            const school = LocalDB.getSchool();
+            if (!school) return;
+            LocalDB.insertMorningActivity(school.id, days, label, minutes);
+            setIsActivityOpen(false);
+            loadTimeSlots();
+            setAlert({
+              show: true,
+              type: "success",
+              message: `${label} ditambahkan. Jam pelajaran di hari itu mundur ${minutes} menit.`,
+            });
+          }}
+        />
+      )}
 
       {/* Delete Confirmation */}
       <ConfirmDialog

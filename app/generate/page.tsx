@@ -5,14 +5,17 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Eye, Info, Lightbulb, RotateCcw, Sparkles, Trash2 } from "lucide-react";
+import { AlertCircle, Eye, Info, Lightbulb, Move, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 import Button from "@/components/ui/Button";
 import Alert from "@/components/ui/Alert";
 import ConfirmDialog from "@/components/ui/ConfirmDialog";
+import QualityPanel from "@/components/generate/QualityPanel";
+import StepAssistant from "@/components/generate/StepAssistant";
 import Select from "@/components/ui/Select";
 import { LocalDB } from "@/lib/db";
-import { Scheduler, clearSchedule } from "@/lib/scheduler";
+import { EFFORTS, GenerateEffort, ScheduleResult, clearSchedule, generateSchedule, getAllScheduleEntries } from "@/lib/scheduler";
 import { AlertState, ScheduleGenerateMode } from "@/lib/types";
 import { Analytics, trackError } from "@/lib/analytics";
 
@@ -22,12 +25,13 @@ export default function GeneratePage() {
   const [showRegenConfirm, setShowRegenConfirm] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [generateMode, setGenerateMode] = useState<ScheduleGenerateMode>("spread");
+  const [effort, setEffort] = useState<GenerateEffort>("normal");
   const [alert, setAlert] = useState<AlertState>({
     show: false,
     type: "info",
     message: "",
   });
-  const [result, setResult] = useState<any>(null);
+  const [result, setResult] = useState<ScheduleResult | null>(null);
 
   const doGenerate = async () => {
     const school = LocalDB.getSchool();
@@ -38,8 +42,7 @@ export default function GeneratePage() {
     const startTime = Date.now();
 
     try {
-      const scheduler = new Scheduler(school.id, generateMode);
-      const scheduleResult = scheduler.generateSchedule();
+      const scheduleResult = await generateSchedule(school.id, generateMode, effort);
       setResult(scheduleResult);
 
       const elapsed = Date.now() - startTime;
@@ -98,7 +101,7 @@ export default function GeneratePage() {
       });
       return;
     }
-    if (result) {
+    if (getAllScheduleEntries(school.id).length > 0) {
       setShowRegenConfirm(true);
       return;
     }
@@ -149,6 +152,8 @@ export default function GeneratePage() {
           </div>
         )}
 
+        <StepAssistant />
+
         {/* Info Card */}
         <div className="bg-white rounded-lg shadow-sm p-6 mb-6">
           <h2 className="text-xl font-bold text-gray-900 mb-4">
@@ -163,7 +168,9 @@ export default function GeneratePage() {
             <li>Memastikan tidak ada bentrok guru (1 guru tidak ngajar 2 kelas di jam sama)</li>
             <li>Memastikan tidak ada bentrok kelas (1 kelas tidak ada 2 mapel di jam sama)</li>
             <li>Mengutamakan guru dengan beban mengajar paling banyak</li>
-            <li>Mencoba 3x dengan urutan berbeda untuk hasil optimal</li>
+            <li>Mematuhi batasan guru, ruangan, pola sesi, kelas gabungan, dan aturan antar mapel</li>
+            <li>Mempertahankan kartu yang dikunci di menu Atur Manual</li>
+            <li>Mencoba berkali-kali dan menyimpan hasil terbaik</li>
           </ul>
 
           {/* Tips Box */}
@@ -187,13 +194,13 @@ export default function GeneratePage() {
               <Info size={18} className="text-blue-600 shrink-0 mt-0.5" />
               <p className="text-sm text-blue-800">
                 <strong>Catatan:</strong> Jika ada alokasi yang tidak bisa dijadwalkan
-                (tidak cukup slot), sistem akan mencoba 3x dengan urutan berbeda, lalu
-                memberi laporan untuk ditangani manual.
+                (tidak cukup slot), sistem menampilkan penyebabnya dan Anda bisa memasang
+                sisanya di menu Atur Manual.
               </p>
             </div>
           </div>
 
-          <div className="mt-5">
+          <div className="mt-5 space-y-4">
             <Select
               label="Aturan Generate"
               value={generateMode}
@@ -220,6 +227,21 @@ export default function GeneratePage() {
                     : "Mode ini cocok untuk mapel 2-3 jam supaya tampil berurutan dalam satu blok."
               }
             />
+            <Select
+              label="Optimasi"
+              value={effort}
+              onChange={(e) => setEffort(e.target.value as GenerateEffort)}
+              options={(
+                [
+                  ["fast", "Cepat"],
+                  ["normal", "Standar"],
+                  ["max", "Maksimal"],
+                ] as const
+              ).map(([value, label]) => ({
+                value,
+                label: `${label} - sampai ${EFFORTS[value].attempts}x percobaan, paling lama ${EFFORTS[value].budgetMs / 1000} detik`,
+              }))}
+            />
           </div>
         </div>
 
@@ -243,6 +265,10 @@ export default function GeneratePage() {
               >
                 <Trash2 size={18} />
                 Hapus Jadwal
+              </Button>
+              <Button variant="secondary" onClick={() => router.push("/board")} size="lg">
+                <Move size={18} />
+                Atur Manual
               </Button>
               <Button
                 variant="success"
@@ -285,6 +311,8 @@ export default function GeneratePage() {
               </div>
             </div>
 
+            {result.stats.successfullyScheduled > 0 && <QualityPanel quality={result.quality} />}
+
             {/* Failed Tickets */}
             {result.failedTickets.length > 0 && (
               <div className="mt-6">
@@ -310,7 +338,7 @@ export default function GeneratePage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-red-200">
-                      {result.failedTickets.map((ticket: any, index: number) => (
+                      {result.failedTickets.map((ticket, index) => (
                         <tr key={index}>
                           <td className="px-4 py-3 text-sm text-red-900">
                             {ticket.teacherName}
@@ -338,17 +366,29 @@ export default function GeneratePage() {
                         Kenapa Gagal?
                       </p>
                       <p className="text-sm text-yellow-800 mb-2">
-                        Kemungkinan slot waktu tidak cukup atau bentrok dengan alokasi lain.
-                        Sistem sudah mencoba 3x dengan urutan berbeda.
+                        {result.problems.length === 0 &&
+                          "Batasan guru, ruangan, dan kelas saling bertabrakan sehingga tidak semua jam muat."}
                       </p>
+                      {result.problems.length > 0 && (
+                        <ul className="mb-2 list-disc space-y-1 pl-5 text-sm text-yellow-800">
+                          {result.problems.map((problem) => (
+                            <li key={problem}>{problem}</li>
+                          ))}
+                        </ul>
+                      )}
                       <p className="text-sm font-semibold text-yellow-900 mb-1">
                         Solusi:
                       </p>
                       <ul className="text-sm text-yellow-800 space-y-1">
                         <li>• Tambah slot waktu di menu Slot Waktu (terutama di hari yang kurang slot)</li>
                         <li>• Kurangi jumlah jam per minggu di Alokasi Mengajar</li>
-                        <li>• Coba generate ulang (sistem akan coba urutan berbeda lagi)</li>
-                        <li>• Edit jadwal secara manual setelah melihat hasilnya</li>
+                        <li>• Longgarkan jam off atau batas JP guru dan mapel</li>
+                        <li>
+                          • Pasang sisanya di{" "}
+                          <Link href="/board" className="font-semibold underline">
+                            Atur Manual
+                          </Link>
+                        </li>
                       </ul>
                     </div>
                   </div>
@@ -357,7 +397,7 @@ export default function GeneratePage() {
             )}
 
             {/* Success Message */}
-            {result.failedTickets.length === 0 && (
+            {result.success && (
               <div className="mt-6 p-4 bg-green-50 border border-green-200 rounded-lg">
                 <p className="text-green-800">
                   ✅ Semua alokasi berhasil dijadwalkan tanpa bentrok!
@@ -373,7 +413,7 @@ export default function GeneratePage() {
           onClose={() => setShowRegenConfirm(false)}
           onConfirm={() => { setShowRegenConfirm(false); doGenerate(); }}
           title="Generate Ulang Jadwal"
-          message="Jadwal yang sudah ada akan dihapus dan di-generate ulang. Apakah Anda yakin?"
+          message="Jadwal yang ada akan disusun ulang, termasuk hasil atur manual. Hanya kartu yang dikunci tetap di tempatnya. Lanjutkan?"
           confirmText="Ya, Generate Ulang"
           confirmVariant="primary"
         />

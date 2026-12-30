@@ -29,6 +29,7 @@ import {
   BookOpen,
   Building2,
   GraduationCap,
+  Move,
   Trash2
 } from "lucide-react";
 
@@ -55,13 +56,13 @@ const GUIDES = [
     num: "4",
     icon: Clock,
     title: "Buat Slot Waktu",
-    desc: "Buka menu Slot Waktu. Buat jadwal per hari (Senin-Jumat). Tambah hari Sabtu jika sekolah Anda ada kegiatan sampai Sabtu. Contoh: Jam 1 (07:00-07:45), Jam 2 (07:45-08:30), dst. Tandai slot istirahat jika ada."
+    desc: "Buka menu Slot Waktu. Buat jadwal per hari (Senin-Jumat). Tambah hari Sabtu jika sekolah Anda ada kegiatan sampai Sabtu. Contoh: Jam 1 (07:00-07:45), Jam 2 (07:45-08:30), dst. Tandai slot istirahat jika ada. Tombol Buat Otomatis mengisi seminggu sekaligus sesuai lama JP jenjang Anda. Tombol Pembiasaan Pagi menyisipkan upacara atau 7KAIH dan menggeser jam otomatis."
   },
   {
     num: "5",
     icon: ClipboardList,
     title: "Buat Alokasi Mengajar",
-    desc: "Buka menu Alokasi Mengajar. Tetapkan Guru mengajar Mapel tertentu di Kelas tertentu. Contoh: Pak Budi mengajar Matematika di kelas 7A (jam/minggu: 4)."
+    desc: "Buka menu Alokasi Mengajar. Tetapkan Guru mengajar Mapel tertentu di Kelas tertentu. Contoh: Pak Budi mengajar Matematika di kelas 7A (jam/minggu: 4). Pola sesi dan kelas gabungan juga diatur di sini; aturan antar mapel ada di menu Aturan Jadwal."
   },
   {
     num: "6",
@@ -71,6 +72,12 @@ const GUIDES = [
   },
   {
     num: "7",
+    icon: Move,
+    title: "Atur Manual Bila Perlu",
+    desc: "Buka menu Atur Manual untuk memindah atau menukar jam, mengunci kartu yang sudah pas, dan memasang sisa jam. Jam yang aman ditandai hijau."
+  },
+  {
+    num: "8",
     icon: Calendar,
     title: "Lihat & Export Jadwal",
     desc: "Buka menu Lihat Jadwal untuk melihat jadwal lengkap. Filter per Kelas atau per Guru, lalu export PDF atau export Excel."
